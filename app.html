@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Gestor de Tickets · S.A.G.A.</title>
+<meta name="robots" content="noindex">
+<link rel="icon" href="assets/img/gsd-emblema.png">
+<link rel="stylesheet" href="assets/css/saga.css">
+</head>
+<body>
+<div id="banner"></div>
+<div class="shell">
+  <aside class="lateral-nav" id="nav-lateral" aria-label="Navegación principal">
+    <div class="cab">
+      <span class="saga-id"><b>S.A.G.A.</b><small>Sistema de Administración y Gestión Aeroportuaria</small></span>
+      <div class="producto">Gestor de Tickets</div>
+    </div>
+    <nav id="menu"></nav>
+    <div class="pie">
+      <img src="assets/img/gsd-emblema.png" alt="">
+      <span>Desarrollado por<br>Grupo de Soporte Digital</span>
+    </div>
+  </aside>
+
+  <div class="principal">
+    <header class="barra-sup">
+      <button class="btn btn-terciario btn-icono btn-menu-movil" id="btn-menu" aria-label="Abrir menú"></button>
+      <a class="marca" href="#/tablero" aria-label="Ir al tablero">
+        <img class="logo-claro" src="assets/img/aifa-horizontal-positivo.svg" alt="Aeropuerto Internacional Felipe Ángeles">
+        <img class="logo-oscuro" src="assets/img/aifa-horizontal-negativo.svg" alt="Aeropuerto Internacional Felipe Ángeles">
+        <span class="sep"></span>
+        <span class="saga-id"><b>S.A.G.A.</b><small>Gestor de Tickets</small></span>
+      </a>
+      <div class="buscar input-icono">
+        <span id="ic-buscar"></span>
+        <input class="input" id="buscar-global" type="search" placeholder="Buscar por folio, asunto, solicitante o plataforma…" aria-label="Buscar tickets">
+      </div>
+      <div class="acciones">
+        <button class="btn btn-primario" id="btn-nuevo"></button>
+        <div class="menu-usuario" id="menu-usuario"></div>
+      </div>
+    </header>
+    <main class="contenido" id="vista" tabindex="-1">
+      <div class="cargando" id="cargando-ini"></div>
+    </main>
+  </div>
+</div>
+
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+<script src="assets/js/config.js"></script>
+<script src="assets/js/icons.js"></script>
+<script src="assets/js/comun.js"></script>
+<script src="assets/js/api.js"></script>
+<script src="assets/js/graficas.js"></script>
+<script src="assets/js/app.js"></script>
+</body>
+</html>

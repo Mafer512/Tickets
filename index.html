@@ -1,0 +1,93 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Acceso · Gestor de Tickets · S.A.G.A.</title>
+<meta name="robots" content="noindex">
+<link rel="icon" href="assets/img/gsd-emblema.png">
+<link rel="stylesheet" href="assets/css/saga.css">
+</head>
+<body>
+<div class="acceso">
+  <main>
+    <div class="caja">
+      <img src="assets/img/aifa-horizontal-negativo.svg" alt="Aeropuerto Internacional Felipe Ángeles">
+      <div class="saga-id" aria-label="S.A.G.A. Sistema de Administración y Gestión Aeroportuaria">
+        <b>S.A.G.A.</b>
+        <small>Sistema de Administración y Gestión Aeroportuaria</small>
+        <span class="producto">Gestor de Tickets</span>
+      </div>
+
+      <form id="form-acceso" novalidate>
+        <h1>Iniciar sesión</h1>
+        <p>Acceso exclusivo para el equipo de soporte.</p>
+        <div class="error-acceso" id="error" role="alert"></div>
+        <div class="campo">
+          <label for="usuario">Usuario o correo</label>
+          <div class="input-icono">
+            <span id="ic-usuario"></span>
+            <input class="input" id="usuario" name="usuario" autocomplete="username" required placeholder="usuario@dominio.com">
+          </div>
+        </div>
+        <div class="campo">
+          <label for="pass">Contraseña</label>
+          <div class="input-icono">
+            <span id="ic-pass"></span>
+            <input class="input" id="pass" name="pass" type="password" autocomplete="current-password" required placeholder="••••••••">
+          </div>
+        </div>
+        <button class="btn btn-primario btn-lg" id="btn-entrar" type="submit">Entrar</button>
+        <div class="demo-info oculto" id="demo-info"></div>
+      </form>
+
+      <p class="enlace-publico">¿Quieres enviar una sugerencia o reportar un problema?<br><a href="reportar.html">Ir al formulario de reportes</a></p>
+    </div>
+  </main>
+  <div class="greca greca-grafito" aria-hidden="true"></div>
+  <footer>
+    <img src="assets/img/gsd-emblema.png" alt="Grupo de Soporte Digital">
+    <span>Desarrollado por Grupo de Soporte Digital</span>
+  </footer>
+</div>
+
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+<script src="assets/js/config.js"></script>
+<script src="assets/js/icons.js"></script>
+<script src="assets/js/comun.js"></script>
+<script src="assets/js/api.js"></script>
+<script>
+(function () {
+  var $ = SAGA.$;
+  $('#ic-usuario').outerHTML = icono('perfil', 18);
+  $('#ic-pass').outerHTML = icono('candado', 18);
+
+  if (API.modo === 'demo') {
+    var d = $('#demo-info');
+    d.classList.remove('oculto');
+    d.innerHTML = '<b>Modo demostración</b> (sin servidor configurado). Contraseña de todos: <code>demo123</code><br>' +
+      'Coordinador: <code>coordinador</code> · Agentes: <code>agarcia</code>, <code>lmartinez</code>, <code>sramirez</code>';
+  }
+
+  API.sesion().then(function (p) { if (p) location.replace('app.html'); });
+
+  $('#form-acceso').addEventListener('submit', async function (e) {
+    e.preventDefault();
+    var u = $('#usuario').value.trim(), p = $('#pass').value, err = $('#error'), btn = $('#btn-entrar');
+    err.classList.remove('visible');
+    if (!u || !p) { err.innerHTML = icono('advertencia', 18) + '<span>Escribe tu usuario y contraseña.</span>'; err.classList.add('visible'); return; }
+    btn.disabled = true; btn.innerHTML = icono('actualizar', 18, 'spin') + 'Verificando…';
+    try {
+      await API.login(u, p);
+      location.replace('app.html');
+    } catch (ex) {
+      err.innerHTML = icono('critico', 18) + '<span>' + SAGA.esc(ex.message) + '</span>';
+      err.classList.add('visible');
+      btn.disabled = false; btn.textContent = 'Entrar';
+      $('#pass').select();
+    }
+  });
+})();
+</script>
+</body>
+</html>

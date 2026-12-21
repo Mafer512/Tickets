@@ -1,0 +1,953 @@
+/* =====================================================================
+   Gestor de Tickets S.A.G.A. — aplicación interna (requiere sesión)
+   ===================================================================== */
+(function () {
+  'use strict';
+  var S = window.SAGA, G = window.GRAF, $ = S.$, $$ = S.$$, esc = S.esc, CFG = window.SAGA_CONFIG;
+
+  var st = {
+    yo: null,
+    perfiles: [], porId: {},
+    tickets: [],
+    filtros: { tipo: 'todos', estado: 'abiertos', prioridad: '', asignado: '', q: '', orden: 'recientes' },
+    lista: { orden: 'creado_en', dir: -1, limite: 100 },
+    limiteTablero: 48,
+    rango: '30',
+    rutaBase: '#/tablero',
+    actualizado: null,
+    renderPendiente: false
+  };
+  var ABIERTO = function (t) { return S.ESTADOS[t.estado] && S.ESTADOS[t.estado].abierto; };
+  var esCoord = function () { return st.yo && st.yo.rol === 'coordinador'; };
+  var nombreDe = function (id) { return id && st.porId[id] ? st.porId[id].nombre : ''; };
+  var miembrosActivos = function () { return st.perfiles.filter(function (p) { return p.activo; }); };
+
+  /* =================================================================
+     Arranque
+     ================================================================= */
+  async function iniciar() {
+    $('#cargando-ini').innerHTML = icono('actualizar', 20, 'spin') + 'Cargando…';
+    st.yo = await API.sesion();
+    if (!st.yo) { location.replace('index.html'); return; }
+    try { await cargarDatos(); }
+    catch (e) { $('#vista').innerHTML = '<div class="alerta critico">' + icono('critico', 20) + '<div><b>No se pudieron cargar los tickets</b><p>' + esc(e.message) + '</p></div></div>'; return; }
+
+    if (API.modo === 'demo') {
+      $('#banner').innerHTML = '<div class="banner-demo">' + icono('info', 16) + 'Modo demostración: los datos viven solo en este navegador. Configura Supabase en <span class="mono">assets/js/config.js</span> para usarlo en producción.</div>';
+    }
+    $('#ic-buscar').outerHTML = icono('buscar', 18);
+    $('#btn-nuevo').innerHTML = icono('nuevo', 18) + '<span>Nuevo ticket</span>';
+    $('#btn-menu').innerHTML = icono('menu', 20);
+    pintarMenuUsuario();
+    eventosGlobales();
+    API.suscribir(alCambiarDatos);
+    window.addEventListener('hashchange', enrutar);
+    enrutar();
+  }
+
+  async function cargarDatos() {
+    var r = await Promise.all([API.perfiles(), API.tickets()]);
+    st.perfiles = r[0]; st.tickets = r[1];
+    st.porId = {}; st.perfiles.forEach(function (p) { st.porId[p.id] = p; });
+    var yo = st.porId[st.yo.id]; if (yo) st.yo = yo;
+    st.actualizado = new Date();
+    pintarMenu();
+  }
+
+  var tCambio;
+  function alCambiarDatos(p) {
+    clearTimeout(tCambio);
+    tCambio = setTimeout(async function () {
+      var antes = {}; st.tickets.forEach(function (t) { antes[t.id] = true; });
+      await cargarDatos().catch(function () {});
+      var nuevos = st.tickets.filter(function (t) { return !antes[t.id]; });
+      if (nuevos.length && (esCoord() || nuevos.some(function (t) { return t.asignado_a === st.yo.id; }))) {
+        S.aviso(nuevos.length === 1 ? 'Nuevo ticket recibido' : nuevos.length + ' tickets nuevos', nuevos[0].folio + ' · ' + nuevos[0].asunto, 'info');
+      }
+      var activo = document.activeElement;
+      if (activo && $('#vista').contains(activo) && /INPUT|TEXTAREA|SELECT/.test(activo.tagName)) { st.renderPendiente = true; return; }
+      pintarVistaBase(true);
+    }, 400);
+  }
+
+  /* =================================================================
+     Navegación
+     ================================================================= */
+  function pintarMenu() {
+    var abiertos = st.tickets.filter(ABIERTO).length;
+    var mios = st.tickets.filter(function (t) { return ABIERTO(t) && t.asignado_a === st.yo.id; }).length;
+    var sinAsig = st.tickets.filter(function (t) { return ABIERTO(t) && !t.asignado_a; }).length;
+    var it = function (ruta, ic, txt, cuenta) {
+      return '<a href="' + ruta + '" data-ruta="' + ruta + '">' + icono(ic, 20) + '<span>' + txt + '</span>' + (cuenta ? '<span class="cuenta">' + cuenta + '</span>' : '') + '</a>';
+    };
+    $('#menu').innerHTML =
+      '<div class="grupo">Gestión</div>' +
+      it('#/tablero', 'inicio', 'Tablero', abiertos) +
+      it('#/tickets', 'tabla', 'Todos los tickets') +
+      it('#/mis-tickets', 'checklist', 'Mis asignados', mios) +
+      (esCoord() ? it('#/sin-asignar', 'asignar', 'Sin asignar', sinAsig) : '') +
+      '<div class="grupo">Análisis</div>' +
+      it('#/estadisticas', 'indicadores', 'Estadísticas') +
+      it('#/mi-desempeno', 'tendencia', 'Mi desempeño') +
+      it('#/equipo', 'equipo', 'Equipo') +
+      '<div class="grupo">Herramientas</div>' +
+      '<a href="#" data-acc="compartir">' + icono('vincular', 20) + '<span>Formulario público</span></a>';
+    marcarMenu();
+  }
+  function marcarMenu() {
+    var base = st.rutaBase.split('/').slice(0, 2).join('/');
+    $$('#menu a[data-ruta]').forEach(function (a) { a.classList.toggle('activo', a.dataset.ruta === base); });
+  }
+  function pintarMenuUsuario() {
+    var yo = st.yo;
+    $('#menu-usuario').innerHTML =
+      '<button type="button" id="btn-usuario" aria-haspopup="true" aria-expanded="false">' + S.avatar(yo.nombre) +
+      '<span class="quien"><b>' + esc(yo.nombre) + '</b><small>' + (yo.rol === 'coordinador' ? 'Coordinador' : 'Agente') + '</small></span>' + icono('desplegar', 16) + '</button>' +
+      '<div class="desplegable oculto" id="desp-usuario" role="menu">' +
+        '<button data-acc="perfil" role="menuitem">' + icono('perfil', 18) + 'Mi perfil</button>' +
+        '<button data-acc="tema" role="menuitem">' + icono(S.temaActual() === 'oscuro' ? 'sol' : 'luna', 18) + (S.temaActual() === 'oscuro' ? 'Modo claro' : 'Modo oscuro') + '</button>' +
+        '<a href="reportar.html" target="_blank" rel="noopener" role="menuitem">' + icono('enviar', 18) + 'Abrir formulario público</a>' +
+        (API.modo === 'demo' ? '<button data-acc="reiniciar-demo" role="menuitem">' + icono('actualizar', 18) + 'Reiniciar datos de demostración</button>' : '') +
+        '<button data-acc="salir" role="menuitem">' + icono('salir', 18) + 'Cerrar sesión</button>' +
+      '</div>';
+  }
+
+  function enrutar() {
+    var h = location.hash || '#/tablero';
+    var p = h.slice(2).split('/');
+    $('#nav-lateral').classList.remove('abierta');
+    if (p[0] === 'ticket' && p[1]) {
+      if (!$('#vista').dataset.vista) pintarVistaBase();
+      abrirTicket(+p[1]);
+      return;
+    }
+    cerrarModales();
+    st.rutaBase = h;
+    pintarVistaBase();
+  }
+
+  function pintarVistaBase(conservarScroll) {
+    var y = window.scrollY;
+    var p = st.rutaBase.slice(2).split('/');
+    var v = $('#vista');
+    st.renderPendiente = false;
+    marcarMenu();
+    switch (p[0]) {
+      case 'tickets': vistaLista(v, {}); break;
+      case 'mis-tickets': vistaLista(v, { asignado: st.yo.id, titulo: 'Mis asignados', sub: 'Tickets que tienes a tu cargo.' }); break;
+      case 'sin-asignar': vistaLista(v, { asignado: '__sin', titulo: 'Sin asignar', sub: 'Tickets abiertos que esperan responsable.' }); break;
+      case 'estadisticas': vistaEstadisticas(v); break;
+      case 'mi-desempeno': vistaPersona(v, st.yo.id, true); break;
+      case 'equipo': p[1] ? vistaPersona(v, p[1], false) : vistaEquipo(v); break;
+      default: st.rutaBase = '#/tablero'; vistaTablero(v);
+    }
+    v.dataset.vista = p[0] || 'tablero';
+    if (conservarScroll) window.scrollTo(0, y);
+  }
+
+  /* =================================================================
+     Filtros comunes
+     ================================================================= */
+  function aplicaFiltros(lista, f, ignorarTipo) {
+    var q = (f.q || '').trim().toLowerCase();
+    return lista.filter(function (t) {
+      if (!ignorarTipo && f.tipo && f.tipo !== 'todos') {
+        if (f.tipo === 'sin_asignar') { if (t.asignado_a || !ABIERTO(t)) return false; }
+        else if (t.tipo !== f.tipo) return false;
+      }
+      if (f.estado === 'abiertos' && !ABIERTO(t)) return false;
+      if (f.estado && f.estado !== 'abiertos' && f.estado !== 'todos' && t.estado !== f.estado) return false;
+      if (f.prioridad && t.prioridad !== f.prioridad) return false;
+      if (f.asignado === '__sin' && t.asignado_a) return false;
+      if (f.asignado && f.asignado !== '__sin' && t.asignado_a !== f.asignado) return false;
+      if (q) {
+        var txt = [t.folio, t.asunto, t.mensaje, t.solicitante_nombre, t.solicitante_area, t.plataforma, nombreDe(t.asignado_a)].join(' ').toLowerCase();
+        if (txt.indexOf(q) < 0) return false;
+      }
+      return true;
+    });
+  }
+  function ordenar(lista, orden) {
+    var c = lista.slice();
+    if (orden === 'prioridad') c.sort(function (a, b) { return (S.PRIORIDADES[b.prioridad].peso - S.PRIORIDADES[a.prioridad].peso) || (b.creado_en > a.creado_en ? 1 : -1); });
+    else if (orden === 'actualizado') c.sort(function (a, b) { return b.actualizado_en > a.actualizado_en ? 1 : -1; });
+    else if (orden === 'antiguos') c.sort(function (a, b) { return a.creado_en > b.creado_en ? 1 : -1; });
+    else c.sort(function (a, b) { return b.creado_en > a.creado_en ? 1 : -1; });
+    return c;
+  }
+  function barraFiltros(f, opc) {
+    opc = opc || {};
+    var o = function (v, t, sel) { return '<option value="' + esc(v) + '"' + (sel === v ? ' selected' : '') + '>' + esc(t) + '</option>'; };
+    return '<div class="barra-filtros">' +
+      '<div class="input-icono">' + icono('buscar', 18) + '<input class="input" data-filtro="q" type="search" placeholder="Filtrar…" value="' + esc(f.q) + '" aria-label="Filtrar tickets"></div>' +
+      '<select class="select" data-filtro="estado" aria-label="Estado">' + o('abiertos', 'Abiertos', f.estado) + o('todos', 'Todos los estados', f.estado) +
+        S.ORDEN_ESTADOS.map(function (k) { return o(k, S.ESTADOS[k].nombre, f.estado); }).join('') + '</select>' +
+      '<select class="select" data-filtro="prioridad" aria-label="Prioridad">' + o('', 'Toda prioridad', f.prioridad) +
+        S.ORDEN_PRIORIDADES.slice().reverse().map(function (k) { return o(k, S.PRIORIDADES[k].nombre, f.prioridad); }).join('') + '</select>' +
+      (opc.sinAsignado ? '' : '<select class="select" data-filtro="asignado" aria-label="Responsable">' + o('', 'Todos los responsables', f.asignado) + o('__sin', 'Sin asignar', f.asignado) + o(st.yo.id, 'Asignados a mí', f.asignado) +
+        miembrosActivos().filter(function (p) { return p.id !== st.yo.id; }).map(function (p) { return o(p.id, p.nombre, f.asignado); }).join('') + '</select>') +
+      '<div class="der">' + (opc.der || '') + '</div>' +
+      '</div>';
+  }
+  function enlazarFiltros(cont, f, alCambiar) {
+    $$('[data-filtro]', cont).forEach(function (el) {
+      var ev = el.tagName === 'INPUT' ? 'input' : 'change';
+      var t;
+      el.addEventListener(ev, function () {
+        f[el.dataset.filtro] = el.value;
+        clearTimeout(t);
+        t = setTimeout(alCambiar, ev === 'input' ? 180 : 0);
+      });
+    });
+  }
+
+  /* =================================================================
+     Vista: Tablero
+     ================================================================= */
+  function vistaTablero(v) {
+    var f = st.filtros;
+    var base = aplicaFiltros(st.tickets, f, true);
+    var cuenta = { todos: base.length, sin_asignar: base.filter(function (t) { return !t.asignado_a && ABIERTO(t); }).length };
+    S.ORDEN_TIPOS.forEach(function (k) { cuenta[k] = base.filter(function (t) { return t.tipo === k; }).length; });
+    var pest = function (k, nombre, ic, color) {
+      return '<button class="pestana' + (f.tipo === k ? ' activa' : '') + '" data-tipo="' + k + '" style="--c:' + color + '" aria-pressed="' + (f.tipo === k) + '">' +
+        '<span class="cuadro">' + icono(ic, 22) + '</span><span><span class="num">' + S.num(cuenta[k]) + '</span><span class="nom">' + nombre + '</span></span></button>';
+    };
+    v.innerHTML =
+      '<div class="cab-pagina"><div><h1>Tablero de tickets</h1><p>' + (f.estado === 'abiertos' ? 'Tickets abiertos' : 'Tickets') + ' · actualizado ' + horaCorta(st.actualizado) + '</p></div>' +
+        '<button class="btn btn-secundario btn-sm" data-acc="recargar">' + icono('actualizar', 16) + 'Actualizar</button></div>' +
+      '<div class="pestanas" role="tablist">' +
+        pest('todos', 'Todos', 'bitacora', 'var(--n600)') +
+        S.ORDEN_TIPOS.map(function (k) { var T = S.TIPOS[k]; return pest(k, T.plural, T.icono, T.color); }).join('') +
+        pest('sin_asignar', 'Sin asignar', 'asignar', 'var(--crit-c)') +
+      '</div>' +
+      barraFiltros(f, { der: '<select class="select" data-filtro="orden" aria-label="Ordenar">' +
+        [['recientes', 'Más recientes'], ['prioridad', 'Mayor prioridad'], ['actualizado', 'Última actualización'], ['antiguos', 'Más antiguos']].map(function (x) {
+          return '<option value="' + x[0] + '"' + (f.orden === x[0] ? ' selected' : '') + '>' + x[1] + '</option>'; }).join('') + '</select>' }) +
+      '<div class="tablero"><div id="rejilla"></div><aside class="panel-der" id="panel-der"></aside></div>';
+
+    $$('.pestana', v).forEach(function (b) { b.addEventListener('click', function () { f.tipo = b.dataset.tipo; st.limiteTablero = 48; vistaTablero(v); }); });
+    enlazarFiltros(v, f, function () { st.limiteTablero = 48; vistaTablero(v); var el = $('[data-filtro="q"]', v); if (f.q && el) { el.focus(); el.setSelectionRange(el.value.length, el.value.length); } });
+    pintarRejilla($('#rejilla', v), ordenar(aplicaFiltros(st.tickets, f), f.orden));
+    pintarPanelDerecho($('#panel-der', v));
+  }
+
+  function tarjetaTicket(t) {
+    var T = S.TIPOS[t.tipo];
+    var asig = nombreDe(t.asignado_a);
+    return '<article class="tk" tabindex="0" data-ticket="' + t.id + '" style="--c:' + T.color + '" aria-label="' + esc(t.folio + ' ' + t.asunto) + '">' +
+      '<div class="sup">' + S.chipTipo(t.tipo) + S.chipPrioridad(t.prioridad) + '<span class="folio">' + esc(t.folio) + '</span></div>' +
+      '<h4>' + esc(t.asunto) + '</h4>' +
+      '<div class="meta">' + icono('web', 14) + '<span>' + esc(t.plataforma) + (t.solicitante_area ? ' › ' + esc(t.solicitante_area) : '') + '</span>' + (t.imagen_path ? '<span class="clip" title="Incluye captura">' + icono('imagen', 14) + '</span>' : '') + '</div>' +
+      '<div class="sup">' + S.chipEstado(t.estado) + '<span class="tiempo" style="margin-left:auto" title="' + esc(S.fechaHora(t.creado_en)) + '">' + icono('reloj', 14) + S.relativo(t.creado_en) + '</span></div>' +
+      '<div class="inf"><span class="persona">' + S.avatar(t.solicitante_nombre) + '<span>' + esc(t.solicitante_nombre) + '</span></span>' +
+        '<span class="persona" title="Responsable">' + (asig ? '<span>' + esc(asig.split(' ')[0]) + '</span>' : '<span class="nota">Sin asignar</span>') + S.avatar(asig) + '</span></div>' +
+    '</article>';
+  }
+  function pintarRejilla(cont, lista) {
+    if (!lista.length) {
+      cont.innerHTML = '<div class="card vacio-estado">' + icono('checklist', 32) + '<b>No hay tickets con estos filtros</b><span>Prueba con otro estado o categoría.</span></div>';
+      return;
+    }
+    var vis = lista.slice(0, st.limiteTablero);
+    cont.innerHTML = '<div class="rejilla-tickets">' + vis.map(tarjetaTicket).join('') + '</div>' +
+      (lista.length > vis.length ? '<div style="text-align:center;margin-top:16px"><button class="btn btn-secundario" data-acc="mas-tablero">Mostrar más (' + (lista.length - vis.length) + ' restantes)</button></div>' : '');
+  }
+
+  function pintarPanelDerecho(cont) {
+    var html = '';
+    if (esCoord()) {
+      var sin = ordenar(st.tickets.filter(function (t) { return ABIERTO(t) && !t.asignado_a; }), 'prioridad');
+      html += '<section class="card card-destacada"><div class="card-head"><h3>' + icono('asignar', 20) + 'Por asignar</h3><span class="cuenta-num">' + sin.length + '</span></div>' +
+        '<div class="lista-mini">' + (sin.length ? sin.slice(0, 6).map(function (t) {
+          return '<div class="it" data-ticket="' + t.id + '"><div class="txt"><b>' + esc(t.asunto) + '</b><small>' + esc(t.folio) + ' · ' + S.relativo(t.creado_en) + '</small>' +
+            '<div style="display:flex;gap:6px;margin-top:6px">' + S.chipTipo(t.tipo) + S.chipPrioridad(t.prioridad) + '</div>' +
+            '<div class="acc" data-noabrir><select class="select" data-asignar-rapido="' + t.id + '" aria-label="Asignar ' + esc(t.folio) + '"><option value="">Asignar a…</option>' +
+            opcionesMiembros('') + '</select></div></div></div>';
+        }).join('') : '<div class="vacio-estado" style="padding:24px">' + icono('exito', 28) + '<span>Todo está asignado.</span></div>') +
+        (sin.length > 6 ? '<a class="it" href="#/sin-asignar" style="justify-content:center;font-size:13px;text-decoration:none">Ver los ' + sin.length + ' tickets sin asignar</a>' : '') + '</div></section>';
+    }
+    var mios = ordenar(st.tickets.filter(function (t) { return ABIERTO(t) && t.asignado_a === st.yo.id; }), 'prioridad');
+    html += '<section class="card"><div class="card-head"><h3>' + icono('checklist', 20) + 'Mis pendientes</h3><span class="cuenta-num">' + mios.length + '</span></div>' +
+      '<div class="lista-mini">' + (mios.length ? mios.slice(0, 6).map(function (t) {
+        var sig = t.estado === 'en_proceso' ? ['resuelto', 'exito', 'Marcar resuelto'] : ['en_proceso', 'proceso', 'Iniciar atención'];
+        return '<div class="it" data-ticket="' + t.id + '"><span style="color:' + S.PRIORIDADES[t.prioridad].color + '">' + icono(S.PRIORIDADES[t.prioridad].icono, 18) + '</span>' +
+          '<div class="txt"><b>' + esc(t.asunto) + '</b><small>' + esc(t.folio) + ' · ' + S.ESTADOS[t.estado].nombre + ' · ' + S.relativo(t.asignado_en || t.creado_en) + '</small>' +
+          '<div class="acc" data-noabrir><button class="btn btn-secundario btn-sm" data-cambiar-estado="' + t.id + '" data-valor="' + sig[0] + '">' + icono(sig[1], 16) + sig[2] + '</button></div></div></div>';
+      }).join('') : '<div class="vacio-estado" style="padding:24px">' + icono('exito', 28) + '<span>No tienes tickets pendientes.</span></div>') +
+      (mios.length > 6 ? '<a class="it" href="#/mis-tickets" style="justify-content:center;font-size:13px;text-decoration:none">Ver todos mis asignados</a>' : '') + '</div></section>';
+
+    var urg = ordenar(st.tickets.filter(function (t) { return ABIERTO(t) && (t.prioridad === 'critica' || t.prioridad === 'alta'); }), 'prioridad');
+    html += '<section class="card"><div class="card-head"><h3>' + icono('advertencia', 20) + 'Alta prioridad abiertos</h3><span class="cuenta-num">' + urg.length + '</span></div>' +
+      '<div class="lista-mini">' + (urg.length ? urg.slice(0, 5).map(function (t) {
+        return '<div class="it" data-ticket="' + t.id + '"><span style="color:' + S.PRIORIDADES[t.prioridad].color + '">' + icono(S.PRIORIDADES[t.prioridad].icono, 18) + '</span>' +
+          '<div class="txt"><b>' + esc(t.asunto) + '</b><small>' + esc(t.folio) + ' · ' + (nombreDe(t.asignado_a) || 'Sin asignar') + '</small></div></div>';
+      }).join('') : '<div class="vacio-estado" style="padding:24px">' + icono('exito', 28) + '<span>Sin pendientes urgentes.</span></div>') + '</div></section>';
+    cont.innerHTML = html;
+  }
+  function opcionesMiembros(sel) {
+    var carga = {};
+    st.tickets.forEach(function (t) { if (ABIERTO(t) && t.asignado_a) carga[t.asignado_a] = (carga[t.asignado_a] || 0) + 1; });
+    return miembrosActivos().map(function (p) {
+      return '<option value="' + p.id + '"' + (sel === p.id ? ' selected' : '') + '>' + esc(p.nombre) + ' (' + (carga[p.id] || 0) + ' abiertos)</option>';
+    }).join('');
+  }
+  function horaCorta(d) { return d ? d.toLocaleTimeString('es-MX', { hour: '2-digit', minute: '2-digit', hour12: false, timeZone: CFG.ZONA_HORARIA }) + ' h' : ''; }
+
+  /* =================================================================
+     Vista: Lista (tabla)
+     ================================================================= */
+  function vistaLista(v, fijo) {
+    var f = Object.assign({}, st.filtros, { tipo: st.filtros.tipo === 'sin_asignar' ? 'todos' : st.filtros.tipo });
+    if (fijo.asignado) { f.asignado = fijo.asignado; if (!st._estadoLista) f.estado = 'abiertos'; }
+    var titulo = fijo.titulo || 'Todos los tickets', sub = fijo.sub || 'Consulta, filtra y exporta el historial completo.';
+    v.innerHTML = '<div class="cab-pagina"><div><h1>' + esc(titulo) + '</h1><p>' + esc(sub) + '</p></div></div>' +
+      '<section class="card">' +
+      '<div class="card-body" style="border-bottom:1px solid var(--border)">' +
+        '<div class="barra-filtros" style="margin-bottom:10px"><select class="select" data-filtro="tipo" aria-label="Categoría"><option value="todos">Todas las categorías</option>' +
+          S.ORDEN_TIPOS.map(function (k) { return '<option value="' + k + '"' + (f.tipo === k ? ' selected' : '') + '>' + S.TIPOS[k].plural + '</option>'; }).join('') + '</select></div>' +
+        barraFiltros(f, { sinAsignado: !!fijo.asignado, der: '<button class="btn btn-secundario btn-sm" data-acc="csv">' + icono('descargar', 16) + 'Exportar CSV</button>' }) +
+      '</div><div id="tabla"></div></section>';
+
+    var refrescar = function () {
+      if (!fijo.asignado) Object.assign(st.filtros, f);
+      else { st.filtros.q = f.q; st.filtros.prioridad = f.prioridad; st.filtros.tipo = f.tipo; }
+      pintarTabla($('#tabla', v), aplicaFiltros(st.tickets, f));
+    };
+    enlazarFiltros(v, f, refrescar);
+    v._exportar = function () { exportarCSV(aplicaFiltros(st.tickets, f)); };
+    refrescar();
+  }
+
+  function pintarTabla(cont, lista) {
+    var o = st.lista;
+    var val = function (t, k) {
+      if (k === 'prioridad') return S.PRIORIDADES[t.prioridad].peso;
+      if (k === 'estado') return S.ORDEN_ESTADOS.indexOf(t.estado);
+      if (k === 'asignado') return nombreDe(t.asignado_a) || '~';
+      return t[k] || '';
+    };
+    lista = lista.slice().sort(function (a, b) { var x = val(a, o.orden), y = val(b, o.orden); return (x > y ? 1 : x < y ? -1 : 0) * o.dir; });
+    if (!lista.length) { cont.innerHTML = '<div class="vacio-estado">' + icono('buscar', 32) + '<b>Sin resultados</b><span>Ajusta los filtros para ver más tickets.</span></div>'; return; }
+    var th = function (k, t, cls) {
+      var flecha = o.orden === k ? (o.dir > 0 ? ' ▲' : ' ▼') : '';
+      return '<th data-orden="' + k + '" class="' + (cls || '') + '" aria-sort="' + (o.orden === k ? (o.dir > 0 ? 'ascending' : 'descending') : 'none') + '">' + t + flecha + '</th>';
+    };
+    var vis = lista.slice(0, o.limite);
+    cont.innerHTML = '<div class="tabla-wrap"><table class="tabla"><thead><tr>' +
+      th('folio', 'Folio') + th('asunto', 'Asunto') + th('tipo', 'Tipo') + th('prioridad', 'Prioridad') + th('estado', 'Estado') +
+      th('solicitante_nombre', 'Solicitante') + th('plataforma', 'Plataforma') + th('asignado', 'Responsable') + th('creado_en', 'Registro') +
+      '</tr></thead><tbody>' + vis.map(function (t) {
+        var a = nombreDe(t.asignado_a);
+        return '<tr data-ticket="' + t.id + '" tabindex="0"><td><span class="folio">' + esc(t.folio) + '</span></td>' +
+          '<td class="truncar" title="' + esc(t.asunto) + '">' + esc(t.asunto) + (t.imagen_path ? ' <span class="clip" style="color:var(--tx-3)">' + icono('imagen', 14) + '</span>' : '') + '</td>' +
+          '<td>' + S.chipTipo(t.tipo) + '</td><td>' + S.chipPrioridad(t.prioridad) + '</td><td>' + S.chipEstado(t.estado) + '</td>' +
+          '<td class="truncar" style="max-width:180px">' + esc(t.solicitante_nombre) + (t.solicitante_area ? '<div class="nota">' + esc(t.solicitante_area) + '</div>' : '') + '</td>' +
+          '<td>' + esc(t.plataforma) + '</td>' +
+          '<td>' + (a ? '<span class="persona">' + S.avatar(a) + '<span>' + esc(a) + '</span></span>' : '<span class="nota">Sin asignar</span>') + '</td>' +
+          '<td style="white-space:nowrap" title="' + esc(S.fechaHora(t.creado_en)) + '">' + esc(S.fechaHora(t.creado_en)) + '</td></tr>';
+      }).join('') + '</tbody></table></div>' +
+      '<div style="display:flex;align-items:center;justify-content:space-between;padding:12px 20px" class="nota"><span>' + S.num(vis.length) + ' de ' + S.num(lista.length) + ' tickets</span>' +
+      (lista.length > vis.length ? '<button class="btn btn-secundario btn-sm" data-acc="mas-lista">Mostrar más</button>' : '') + '</div>';
+    $$('th[data-orden]', cont).forEach(function (h) {
+      h.addEventListener('click', function () {
+        if (o.orden === h.dataset.orden) o.dir *= -1; else { o.orden = h.dataset.orden; o.dir = 1; }
+        pintarTabla(cont, lista);
+      });
+    });
+    cont._lista = lista;
+  }
+
+  function exportarCSV(lista) {
+    var filas = [['Folio', 'Tipo', 'Prioridad', 'Estado', 'Asunto', 'Mensaje', 'Solicitante', 'Área', 'Plataforma', 'Navegador', 'Responsable', 'Fecha de registro', 'Fecha de asignación', 'Fecha de resolución', 'Origen']];
+    lista.forEach(function (t) {
+      filas.push([t.folio, S.TIPOS[t.tipo].nombre, S.PRIORIDADES[t.prioridad].nombre, S.ESTADOS[t.estado].nombre, t.asunto, t.mensaje, t.solicitante_nombre, t.solicitante_area,
+        t.plataforma, t.navegador, nombreDe(t.asignado_a), S.fechaHora(t.creado_en), t.asignado_en ? S.fechaHora(t.asignado_en) : '', t.resuelto_en ? S.fechaHora(t.resuelto_en) : '', t.origen === 'publico' ? 'Formulario público' : 'Interno']);
+    });
+    S.descargarCSV('tickets_' + S.claveDia(new Date()) + '.csv', filas);
+  }
+
+  /* =================================================================
+     Detalle del ticket (panel lateral)
+     ================================================================= */
+  function cerrarModales() { $$('.velo').forEach(function (m) { m.remove(); }); }
+
+  function modal(html, opc) {
+    opc = opc || {};
+    var v = document.createElement('div');
+    v.className = 'velo' + (opc.lateral ? ' lateral' : '');
+    v.innerHTML = '<div class="modal" role="dialog" aria-modal="true"' + (opc.ancho ? ' style="width:min(' + opc.ancho + 'px,100%)"' : '') + '>' + html + '</div>';
+    document.body.appendChild(v);
+    var cerrar = function () { v.remove(); document.removeEventListener('keydown', tecla); if (opc.alCerrar) opc.alCerrar(); };
+    var tecla = function (e) { var vs = $$('.velo'); if (e.key === 'Escape' && vs[vs.length - 1] === v) cerrar(); };
+    document.addEventListener('keydown', tecla);
+    v.addEventListener('mousedown', function (e) { if (e.target === v) cerrar(); });
+    v.addEventListener('click', function (e) { if (e.target.closest('[data-cerrar]')) cerrar(); });
+    var foco = v.querySelector('[autofocus]') || v.querySelector('.modal');
+    if (foco) { foco.setAttribute('tabindex', foco.getAttribute('tabindex') || '-1'); foco.focus(); }
+    v.cerrar = cerrar;
+    return v;
+  }
+
+  async function abrirTicket(id, scroll) {
+    var t = st.tickets.filter(function (x) { return x.id === id; })[0];
+    $$('.velo.lateral').forEach(function (m) { m.remove(); });
+    if (!t) { S.aviso('Ticket no encontrado', 'Puede que haya sido eliminado.', 'aviso'); location.hash = st.rutaBase; return; }
+    var T = S.TIPOS[t.tipo];
+    var editableCoord = esCoord(), esMio = t.asignado_a === st.yo.id;
+    var opEstado = S.ORDEN_ESTADOS.map(function (k) { return '<option value="' + k + '"' + (t.estado === k ? ' selected' : '') + '>' + S.ESTADOS[k].nombre + '</option>'; }).join('');
+    var acciones = '';
+    if (editableCoord) {
+      acciones = '<div class="det-acciones">' +
+        '<div class="campo"><label for="d-asig">Responsable</label><select class="select" id="d-asig"><option value="">Sin asignar</option>' + opcionesMiembros(t.asignado_a) + '</select></div>' +
+        '<div class="campo"><label for="d-pri">Prioridad</label><select class="select" id="d-pri">' + S.ORDEN_PRIORIDADES.map(function (k) { return '<option value="' + k + '"' + (t.prioridad === k ? ' selected' : '') + '>' + S.PRIORIDADES[k].nombre + '</option>'; }).join('') + '</select></div>' +
+        '<div class="campo"><label for="d-est">Estado</label><select class="select" id="d-est">' + opEstado + '</select></div></div>';
+    } else if (esMio) {
+      acciones = '<div class="det-acciones" style="grid-template-columns:1fr auto;align-items:end">' +
+        '<div class="campo"><label for="d-est">Estado de tu atención</label><select class="select" id="d-est">' + opEstado + '</select></div>' +
+        (ABIERTO(t) ? '<button class="btn btn-primario" data-cambiar-estado="' + t.id + '" data-valor="resuelto">' + icono('exito', 18) + 'Marcar resuelto</button>' : '') + '</div>';
+    } else {
+      acciones = '<div class="alerta info" style="box-shadow:none">' + icono('info', 20) + '<div><b>Solo lectura</b><p>' + (t.asignado_a ? 'Este ticket está a cargo de ' + esc(nombreDe(t.asignado_a)) + '.' : 'El coordinador asignará este ticket.') + ' Puedes dejar comentarios.</p></div></div>';
+    }
+    var dato = function (k, v) { return '<div><div class="k">' + k + '</div><div class="v">' + v + '</div></div>'; };
+
+    var m = modal(
+      '<div class="modal-head"><div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap"><span class="folio" style="font-size:13px">' + esc(t.folio) + '</span>' + S.chipTipo(t.tipo) + S.chipPrioridad(t.prioridad) + S.chipEstado(t.estado) + '</div>' +
+        '<div style="display:flex;gap:4px"><button class="btn btn-terciario btn-icono btn-sm" data-acc="copiar-enlace" title="Copiar enlace" aria-label="Copiar enlace">' + icono('vincular', 18) + '</button>' +
+        '<button class="btn btn-terciario btn-icono btn-sm" data-cerrar aria-label="Cerrar" autofocus>' + icono('cerrar', 20) + '</button></div></div>' +
+      '<div class="modal-body">' +
+        '<div><div class="etiqueta" style="color:' + T.color + ';display:flex;align-items:center;gap:6px">' + icono(T.icono, 16) + T.nombre + '</div><h2 class="det-titulo" style="margin-top:6px">' + esc(t.asunto) + '</h2></div>' +
+        acciones +
+        '<div class="det-mensaje">' + esc(t.mensaje) + '</div>' +
+        (t.imagen_path ? '<div><div class="etiqueta" style="margin-bottom:8px">Captura adjunta</div><div id="d-img"><div class="cargando" style="padding:16px">' + icono('actualizar', 18, 'spin') + 'Cargando imagen…</div></div></div>' : '') +
+        '<div class="det-grid">' +
+          dato('Solicitante', '<span class="persona">' + S.avatar(t.solicitante_nombre) + '<span>' + esc(t.solicitante_nombre) + '</span></span>') +
+          dato('Área / Dirección', esc(t.solicitante_area || '—')) +
+          dato('Plataforma web', esc(t.plataforma)) +
+          dato('Fecha y hora de registro', esc(S.fechaHora(t.creado_en))) +
+          dato('Responsable', t.asignado_a ? esc(nombreDe(t.asignado_a)) : '<span class="nota">Sin asignar</span>') +
+          dato('Asignado', t.asignado_en ? esc(S.fechaHora(t.asignado_en)) + (t.asignado_por ? '<div class="nota">por ' + esc(nombreDe(t.asignado_por)) + '</div>' : '') : '—') +
+          dato('Resuelto', t.resuelto_en ? esc(S.fechaHora(t.resuelto_en)) + '<div class="nota">en ' + S.duracion(new Date(t.resuelto_en) - new Date(t.creado_en)) + '</div>' : '—') +
+          dato('Origen', t.origen === 'publico' ? 'Formulario público' : 'Registro interno' + (t.creado_por ? ' · ' + esc(nombreDe(t.creado_por)) : '')) +
+          (t.navegador ? dato('Navegador / equipo', '<span class="nota" style="font-size:13px">' + esc(t.navegador) + '</span>') : '') +
+          (t.pagina_origen ? dato('Página de origen', '<span class="nota" style="font-size:13px;word-break:break-all">' + esc(t.pagina_origen) + '</span>') : '') +
+        '</div>' +
+        '<div><h3 style="margin-bottom:12px">Actividad</h3><div class="linea-tiempo" id="d-act"><div class="cargando" style="padding:12px">' + icono('actualizar', 18, 'spin') + '</div></div>' +
+          '<form id="d-com" style="display:flex;flex-direction:column;gap:8px;margin-top:8px"><label class="sr" for="d-com-txt">Comentario</label>' +
+          '<textarea class="textarea" id="d-com-txt" maxlength="2000" style="min-height:80px" placeholder="Escribe un comentario o nota de seguimiento…"></textarea>' +
+          '<div style="display:flex;justify-content:flex-end"><button class="btn btn-secundario btn-sm" type="submit">' + icono('enviar', 16) + 'Comentar</button></div></form></div>' +
+        (editableCoord ? '<div style="border-top:1px solid var(--border);padding-top:16px;display:flex;justify-content:flex-end"><button class="btn btn-terciario btn-sm" data-acc="eliminar" style="color:var(--crit-t)">' + icono('eliminar', 16) + 'Eliminar ticket</button></div>' : '') +
+      '</div>',
+      { lateral: true, alCerrar: function () { if (/^#\/ticket\//.test(location.hash)) history.replaceState(null, '', st.rutaBase); if (st.renderPendiente) pintarVistaBase(true); } }
+    );
+
+    var cambiar = async function (cambios, msg) {
+      try {
+        var n = await API.actualizarTicket(t.id, cambios);
+        st.tickets = st.tickets.map(function (x) { return x.id === n.id ? n : x; });
+        S.aviso(msg, n.folio);
+        var sc = $('.modal', m).scrollTop;
+        pintarMenu(); pintarVistaBase(true); abrirTicket(t.id, sc);
+      } catch (e) { S.aviso('No se pudo guardar', e.message, 'critico'); abrirTicket(t.id, $('.modal', m).scrollTop); }
+    };
+    var sAsig = $('#d-asig', m), sPri = $('#d-pri', m), sEst = $('#d-est', m);
+    if (sAsig) sAsig.addEventListener('change', function () { cambiar({ asignado_a: sAsig.value || null }, sAsig.value ? 'Asignado a ' + nombreDe(sAsig.value) : 'Asignación retirada'); });
+    if (sPri) sPri.addEventListener('change', function () { cambiar({ prioridad: sPri.value }, 'Prioridad actualizada'); });
+    if (sEst) sEst.addEventListener('change', function () { cambiar({ estado: sEst.value }, 'Estado: ' + S.ESTADOS[sEst.value].nombre); });
+    m.addEventListener('click', async function (e) {
+      var b = e.target.closest('[data-acc],[data-cambiar-estado]');
+      if (!b) return;
+      if (b.dataset.cambiarEstado) cambiar({ estado: b.dataset.valor }, 'Estado: ' + S.ESTADOS[b.dataset.valor].nombre);
+      else if (b.dataset.acc === 'copiar-enlace') {
+        var url = location.href.split('#')[0] + '#/ticket/' + t.id;
+        navigator.clipboard.writeText(url).then(function () { S.aviso('Enlace copiado', t.folio); });
+      } else if (b.dataset.acc === 'eliminar') {
+        if (!confirm('¿Eliminar definitivamente el ticket ' + t.folio + '? Esta acción no se puede deshacer.')) return;
+        try {
+          await API.eliminarTicket(t);
+          st.tickets = st.tickets.filter(function (x) { return x.id !== t.id; });
+          m.cerrar(); pintarMenu(); pintarVistaBase(true);
+          S.aviso('Ticket eliminado', t.folio);
+        } catch (ex) { S.aviso('No se pudo eliminar', ex.message, 'critico'); }
+      }
+    });
+    $('#d-com', m).addEventListener('submit', async function (e) {
+      e.preventDefault();
+      var txt = $('#d-com-txt', m).value.trim();
+      if (!txt) return;
+      try { await API.comentar(t.id, txt); $('#d-com-txt', m).value = ''; cargarActividad(t, m); }
+      catch (ex) { S.aviso('No se pudo comentar', ex.message, 'critico'); }
+    });
+
+    if (scroll) $('.modal', m).scrollTop = scroll;
+    cargarActividad(t, m);
+    if (t.imagen_path) {
+      try {
+        var url = await API.urlImagen(t.imagen_path);
+        var c = $('#d-img', m);
+        if (c) {
+          c.innerHTML = url ? '<img class="det-img" src="' + esc(url) + '" alt="Captura adjunta al ticket ' + esc(t.folio) + '">' : '<span class="nota">La imagen ya no está disponible.</span>';
+          var img = $('img', c);
+          if (img) img.addEventListener('click', function () { modalImagen(url); });
+        }
+      } catch (e) { var c2 = $('#d-img', m); if (c2) c2.innerHTML = '<span class="nota">No se pudo cargar la imagen: ' + esc(e.message) + '</span>'; }
+    }
+  }
+
+  async function cargarActividad(t, m) {
+    var cont = $('#d-act', m);
+    try {
+      var acts = await API.actividad(t.id);
+      var ic = { creacion: 'nuevo', comentario: 'opinion', estado: 'proceso', asignacion: 'asignar', prioridad: 'advertencia' };
+      cont.innerHTML = acts.length ? acts.map(function (a) {
+        var quien = a.autor_id ? nombreDe(a.autor_id) || 'Usuario' : (a.tipo === 'creacion' ? t.solicitante_nombre : 'Sistema');
+        return '<div class="ev ' + a.tipo + '"><span class="marca-ev">' + icono(ic[a.tipo] || 'info', 14) + '</span><div class="cuerpo">' +
+          '<div><b>' + esc(quien) + '</b> ' + (a.tipo === 'comentario' ? 'comentó' : '· ' + esc(a.texto)) + '</div>' +
+          '<small title="' + esc(S.fechaHora(a.creado_en)) + '">' + esc(S.fechaHora(a.creado_en)) + '</small>' +
+          (a.tipo === 'comentario' ? '<div class="burbuja">' + esc(a.texto) + '</div>' : '') + '</div></div>';
+      }).join('') : '<span class="nota">Sin actividad registrada.</span>';
+    } catch (e) { cont.innerHTML = '<span class="nota">' + esc(e.message) + '</span>'; }
+  }
+
+  function modalImagen(url) {
+    var v = document.createElement('div');
+    v.className = 'velo'; v.style.cursor = 'zoom-out';
+    v.innerHTML = '<img class="visor-img" src="' + esc(url) + '" alt="Captura ampliada">';
+    v.addEventListener('click', function () { v.remove(); });
+    document.addEventListener('keydown', function k(e) { if (e.key === 'Escape') { v.remove(); document.removeEventListener('keydown', k); } }, true);
+    document.body.appendChild(v);
+  }
+
+  /* =================================================================
+     Nuevo ticket (interno)
+     ================================================================= */
+  function modalNuevo() {
+    var imagen = null;
+    var m = modal(
+      '<div class="modal-head"><h3>' + icono('nuevo', 20) + ' Nuevo ticket</h3><button class="btn btn-terciario btn-icono btn-sm" data-cerrar aria-label="Cerrar">' + icono('cerrar', 20) + '</button></div>' +
+      '<form id="f-nuevo" novalidate><div class="modal-body">' +
+        '<div class="campo"><span class="lbl">Categoría</span><div class="opciones">' + S.ORDEN_TIPOS.map(function (k, i) {
+          return '<label class="opcion"><input type="radio" name="tipo" value="' + k + '"' + (i === 3 ? ' checked' : '') + '><span>' + icono(S.TIPOS[k].icono, 22) + S.TIPOS[k].nombre + '</span></label>'; }).join('') + '</div></div>' +
+        '<div class="campo"><span class="lbl">Prioridad</span><div class="segmentos">' + S.ORDEN_PRIORIDADES.map(function (k) {
+          return '<label><input type="radio" name="prioridad" value="' + k + '"' + (k === 'media' ? ' checked' : '') + '><span>' + icono(S.PRIORIDADES[k].icono, 16) + S.PRIORIDADES[k].nombre + '</span></label>'; }).join('') + '</div></div>' +
+        '<div class="fila"><div class="campo"><label for="n-nombre">Solicitante <span class="req">*</span></label><input class="input" id="n-nombre" maxlength="100" value="' + esc(st.yo.nombre) + '"></div>' +
+          '<div class="campo"><label for="n-area">Área / Dirección</label><input class="input" id="n-area" maxlength="100" value="' + esc(st.yo.area || '') + '"></div></div>' +
+        '<div class="fila"><div class="campo"><label for="n-plat">Plataforma web</label><select class="select" id="n-plat">' + CFG.PLATAFORMAS.map(function (p) { return '<option>' + esc(p) + '</option>'; }).join('') + '</select></div>' +
+          (esCoord() ? '<div class="campo"><label for="n-asig">Asignar a</label><select class="select" id="n-asig"><option value="">Sin asignar</option>' + opcionesMiembros('') + '</select></div>' : '<div></div>') + '</div>' +
+        '<div class="campo" id="nc-asunto"><label for="n-asunto">Asunto <span class="req">*</span></label><input class="input" id="n-asunto" maxlength="120" autofocus><span class="msg-error">Mínimo 3 caracteres.</span></div>' +
+        '<div class="campo" id="nc-mensaje"><label for="n-msg">Mensaje <span class="req">*</span></label><textarea class="textarea" id="n-msg" maxlength="2000"></textarea><span class="msg-error">Mínimo 5 caracteres.</span></div>' +
+        '<div class="campo"><span class="lbl">Imagen adjunta <span class="opc">(opcional)</span></span>' +
+          '<div class="dropzona" id="n-dz" tabindex="0" role="button">' + icono('imagen', 20) + '<span>Arrastra una imagen, pégala con <kbd>Ctrl+V</kbd> o haz clic aquí</span></div>' +
+          '<div class="preview-img oculto" id="n-prev"><img alt="Vista previa"><div class="info"><b></b><span class="nota"></span></div><button class="btn btn-terciario btn-sm" type="button" id="n-quitar">' + icono('eliminar', 16) + 'Quitar</button></div>' +
+          '<input type="file" class="oculto" id="n-file" accept="image/png,image/jpeg,image/webp,image/gif"></div>' +
+      '</div><div class="modal-foot"><button class="btn btn-terciario" type="button" data-cerrar>Cancelar</button><button class="btn btn-primario" type="submit" id="n-enviar">' + icono('guardar', 18) + 'Crear ticket</button></div></form>',
+      { ancho: 680, alCerrar: function () { document.removeEventListener('paste', pegar); } }
+    );
+    var dz = $('#n-dz', m), file = $('#n-file', m), prev = $('#n-prev', m);
+    async function tomar(f) {
+      if (!f || !/^image\//.test(f.type)) return;
+      try {
+        imagen = await S.comprimirImagen(f);
+        if (imagen.size > CFG.MAX_IMAGEN_MB * 1048576) { imagen = null; return S.aviso('Imagen demasiado grande', 'Máximo ' + CFG.MAX_IMAGEN_MB + ' MB.', 'aviso'); }
+        $('img', prev).src = URL.createObjectURL(imagen); $('b', prev).textContent = f.name || 'captura.png'; $('.nota', prev).textContent = (imagen.size / 1024).toFixed(0) + ' KB';
+        prev.classList.remove('oculto'); dz.classList.add('oculto');
+      } catch (e) { S.aviso('No se pudo adjuntar', e.message, 'critico'); }
+    }
+    function pegar(e) { var it = [].slice.call((e.clipboardData || {}).items || []).filter(function (i) { return i.type.indexOf('image/') === 0; })[0]; if (it) { e.preventDefault(); tomar(it.getAsFile()); } }
+    document.addEventListener('paste', pegar);
+    dz.addEventListener('click', function () { file.click(); });
+    dz.addEventListener('keydown', function (e) { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); file.click(); } });
+    file.addEventListener('change', function () { tomar(file.files[0]); file.value = ''; });
+    dz.addEventListener('dragover', function (e) { e.preventDefault(); dz.classList.add('activa'); });
+    dz.addEventListener('dragleave', function () { dz.classList.remove('activa'); });
+    dz.addEventListener('drop', function (e) { e.preventDefault(); dz.classList.remove('activa'); tomar(e.dataTransfer.files[0]); });
+    $('#n-quitar', m).addEventListener('click', function () { imagen = null; prev.classList.add('oculto'); dz.classList.remove('oculto'); });
+
+    $('#f-nuevo', m).addEventListener('submit', async function (e) {
+      e.preventDefault();
+      var asunto = $('#n-asunto', m).value.trim(), msg = $('#n-msg', m).value.trim(), ok = true;
+      $('#nc-asunto', m).classList.toggle('error', asunto.length < 3); if (asunto.length < 3) ok = false;
+      $('#nc-mensaje', m).classList.toggle('error', msg.length < 5); if (msg.length < 5) ok = false;
+      if ($('#n-nombre', m).value.trim().length < 2) { S.aviso('Falta el solicitante', 'Escribe el nombre de quien solicita.', 'aviso'); ok = false; }
+      if (!ok) return;
+      var btn = $('#n-enviar', m); btn.disabled = true; btn.innerHTML = icono('actualizar', 18, 'spin') + 'Guardando…';
+      try {
+        var d = {
+          tipo: $('input[name=tipo]:checked', m).value, prioridad: $('input[name=prioridad]:checked', m).value,
+          asunto: asunto, mensaje: msg, solicitante_nombre: $('#n-nombre', m).value.trim(), solicitante_area: $('#n-area', m).value.trim(),
+          plataforma: $('#n-plat', m).value, navegador: S.navegadorActual(), pagina_origen: ''
+        };
+        var sa = $('#n-asig', m); if (sa && sa.value) d.asignado_a = sa.value;
+        var t = await API.crearTicketInterno(d, imagen);
+        st.tickets.unshift(t);
+        m.cerrar(); pintarMenu(); pintarVistaBase(true);
+        S.aviso('Ticket creado', t.folio + ' · ' + t.asunto);
+      } catch (ex) {
+        S.aviso('No se pudo crear el ticket', ex.message, 'critico');
+        btn.disabled = false; btn.innerHTML = icono('guardar', 18) + 'Crear ticket';
+      }
+    });
+  }
+
+  /* =================================================================
+     Cálculos para estadísticas
+     ================================================================= */
+  function inicioRango(r) {
+    if (r === 'todo') {
+      var min = st.tickets.reduce(function (m, t) { return t.creado_en < m ? t.creado_en : m; }, new Date().toISOString());
+      var d0 = new Date(min); d0.setHours(0, 0, 0, 0); return d0;
+    }
+    var d = new Date(); d.setHours(0, 0, 0, 0); d.setDate(d.getDate() - (+r - 1)); return d;
+  }
+  function serieTiempo(desde, conjuntos) {
+    var dias = Math.max(1, Math.ceil((Date.now() - desde) / 864e5));
+    var paso = dias > 92 ? 7 : 1, n = Math.ceil(dias / paso);
+    var etiquetas = [], titulos = [];
+    for (var i = 0; i < n; i++) {
+      var d = new Date(desde.getTime() + i * paso * 864e5);
+      etiquetas.push(S.diaCorto(d));
+      titulos.push(paso === 1 ? S.fecha(d.toISOString()) : 'Semana del ' + S.diaCorto(d));
+    }
+    var series = conjuntos.map(function (c) {
+      var v = new Array(n).fill(0);
+      c.fechas.forEach(function (iso) {
+        if (!iso) return;
+        var k = Math.floor((new Date(iso) - desde) / (paso * 864e5));
+        if (k >= 0 && k < n) v[k]++;
+      });
+      return { nombre: c.nombre, color: c.color, valores: v };
+    });
+    return { etiquetas: etiquetas, titulos: titulos, series: series, paso: paso };
+  }
+  function promedioMs(lista, desdeCampo) {
+    var r = lista.filter(function (t) { return t.resuelto_en && t[desdeCampo]; }).map(function (t) { return new Date(t.resuelto_en) - new Date(t[desdeCampo]); });
+    return r.length ? r.reduce(function (a, b) { return a + b; }, 0) / r.length : null;
+  }
+  function contar(lista, campo, orden) {
+    return orden.map(function (k) { return { k: k, v: lista.filter(function (t) { return t[campo] === k; }).length }; });
+  }
+
+  function selectorRango() {
+    var ops = [['7', '7 días'], ['30', '30 días'], ['90', '90 días'], ['todo', 'Todo']];
+    return '<div class="selector-rango" role="group" aria-label="Periodo">' + ops.map(function (o) {
+      return '<button type="button" data-rango="' + o[0] + '" class="' + (st.rango === o[0] ? 'activo' : '') + '" aria-pressed="' + (st.rango === o[0]) + '">' + o[1] + '</button>'; }).join('') + '</div>';
+  }
+  function enlazarRango(v, repintar) {
+    $$('[data-rango]', v).forEach(function (b) { b.addEventListener('click', function () { st.rango = b.dataset.rango; repintar(); }); });
+  }
+  function kpi(etq, ic, valor, sub) {
+    return '<div class="kpi"><div class="etiqueta">' + icono(ic, 14) + etq + '</div><div class="valor">' + valor + '</div>' + (sub ? '<div class="sub">' + sub + '</div>' : '') + '</div>';
+  }
+  function tarjetaGraf(id, titulo, sub, ancho) {
+    return '<section class="card gcard' + (ancho ? ' ancho' : '') + '"><div class="card-head"><div><h3>' + titulo + '</h3>' + (sub ? '<p>' + sub + '</p>' : '') + '</div>' +
+      '<button class="btn btn-terciario btn-sm alternar-tabla" data-alternar="' + id + '">' + icono('tabla', 16) + 'Ver tabla</button></div>' +
+      '<div class="card-body"><div id="ley-' + id + '"></div><div id="g-' + id + '"></div><div id="t-' + id + '" class="oculto"></div></div></section>';
+  }
+  function enlazarAlternar(v) {
+    $$('[data-alternar]', v).forEach(function (b) {
+      b.addEventListener('click', function () {
+        var id = b.dataset.alternar, g = $('#g-' + id, v), t = $('#t-' + id, v), l = $('#ley-' + id, v);
+        var aTabla = t.classList.contains('oculto');
+        t.classList.toggle('oculto', !aTabla); g.classList.toggle('oculto', aTabla); l.classList.toggle('oculto', aTabla);
+        b.innerHTML = aTabla ? icono('barras', 16) + 'Ver gráfica' : icono('tabla', 16) + 'Ver tabla';
+      });
+    });
+  }
+
+  /* =================================================================
+     Vista: Estadísticas generales
+     ================================================================= */
+  function vistaEstadisticas(v) {
+    var desde = inicioRango(st.rango);
+    var enR = st.tickets.filter(function (t) { return new Date(t.creado_en) >= desde; });
+    var resEnR = st.tickets.filter(function (t) { return t.resuelto_en && new Date(t.resuelto_en) >= desde; });
+    var cerradosDeR = enR.filter(function (t) { return !ABIERTO(t); });
+    var abiertos = st.tickets.filter(ABIERTO);
+    var sinAsig = abiertos.filter(function (t) { return !t.asignado_a; });
+    var prom = promedioMs(resEnR, 'creado_en');
+
+    v.innerHTML = '<div class="cab-pagina"><div><h1>Estadísticas generales</h1><p>Panorama del servicio desde el ' + S.fecha(desde.toISOString()) + '.</p></div>' + selectorRango() + '</div>' +
+      '<div class="kpis">' +
+        kpi('Recibidos', 'bitacora', S.num(enR.length), 'en el periodo') +
+        kpi('Resueltos', 'exito', S.num(resEnR.length), 'cerrados en el periodo') +
+        kpi('Tasa de resolución', 'indicadores', S.pct(cerradosDeR.length, enR.length).toLocaleString('es-MX') + '<small>%</small>', S.num(cerradosDeR.length) + ' de ' + S.num(enR.length) + ' recibidos') +
+        kpi('Pendientes hoy', 'pendiente', S.num(abiertos.length), S.num(abiertos.filter(function (t) { return t.prioridad === 'critica'; }).length) + ' críticos') +
+        kpi('Sin asignar', 'asignar', S.num(sinAsig.length), 'esperando responsable') +
+        kpi('Tiempo promedio', 'reloj', S.duracion(prom), 'del registro a la resolución') +
+      '</div>' +
+      '<div class="graficas">' +
+        tarjetaGraf('tend', 'Recibidos y resueltos', 'Tickets por ' + (serieTiempo(desde, []).paso === 7 ? 'semana' : 'día'), true) +
+        tarjetaGraf('tipo', 'Por categoría', 'Tickets recibidos en el periodo') +
+        tarjetaGraf('pri', 'Por prioridad', 'Tickets recibidos en el periodo') +
+        tarjetaGraf('est', 'Por estado', 'Situación actual de los recibidos en el periodo') +
+        tarjetaGraf('plat', 'Por plataforma web', 'De dónde llegan los reportes') +
+        tarjetaGraf('equipo', 'Desempeño por integrante', 'Resueltos en el periodo y pendientes actuales', true) +
+      '</div>';
+    enlazarRango(v, function () { vistaEstadisticas(v); });
+    enlazarAlternar(v);
+
+    var colRes = 'var(--ok-c)', colRec = 'var(--info-c)';
+    var serie = serieTiempo(desde, [
+      { nombre: 'Recibidos', color: colRec, fechas: enR.map(function (t) { return t.creado_en; }) },
+      { nombre: 'Resueltos', color: colRes, fechas: resEnR.map(function (t) { return t.resuelto_en; }) }
+    ]);
+    $('#ley-tend', v).innerHTML = G.leyenda(serie.series, true);
+    G.lineas($('#g-tend', v), serie, { titulo: 'Recibidos y resueltos' });
+    $('#t-tend', v).innerHTML = G.tablaDatos(['Periodo', 'Recibidos', 'Resueltos'], serie.titulos.map(function (e, i) { return [e, serie.series[0].valores[i], serie.series[1].valores[i]]; }));
+
+    var porTipo = S.ORDEN_TIPOS_GRAF.map(function (k) { return { etiqueta: S.TIPOS[k].plural, valor: enR.filter(function (t) { return t.tipo === k; }).length, color: S.TIPOS[k].color }; });
+    G.barrasH($('#g-tipo', v), porTipo, { titulo: 'Por categoría' });
+    $('#t-tipo', v).innerHTML = G.tablaDatos(['Categoría', 'Tickets', '%'], porTipo.map(function (d) { return [d.etiqueta, d.valor, S.pct(d.valor, enR.length) + ' %']; }));
+
+    var porPri = S.ORDEN_PRIORIDADES.slice().reverse().map(function (k) { return { etiqueta: S.PRIORIDADES[k].nombre, valor: enR.filter(function (t) { return t.prioridad === k; }).length, color: S.PRIORIDADES[k].color }; });
+    G.barrasH($('#g-pri', v), porPri, { titulo: 'Por prioridad' });
+    $('#t-pri', v).innerHTML = G.tablaDatos(['Prioridad', 'Tickets', '%'], porPri.map(function (d) { return [d.etiqueta, d.valor, S.pct(d.valor, enR.length) + ' %']; }));
+
+    var porEst = S.ORDEN_ESTADOS.map(function (k) { return { etiqueta: S.ESTADOS[k].nombre, valor: enR.filter(function (t) { return t.estado === k; }).length, color: S.ESTADOS[k].color }; });
+    G.barrasH($('#g-est', v), porEst, { titulo: 'Por estado' });
+    $('#t-est', v).innerHTML = G.tablaDatos(['Estado', 'Tickets', '%'], porEst.map(function (d) { return [d.etiqueta, d.valor, S.pct(d.valor, enR.length) + ' %']; }));
+
+    var plats = {};
+    enR.forEach(function (t) { plats[t.plataforma] = (plats[t.plataforma] || 0) + 1; });
+    var listaP = Object.keys(plats).map(function (k) { return { etiqueta: k, valor: plats[k] }; }).sort(function (a, b) { return b.valor - a.valor; });
+    if (listaP.length > 6) { var otros = listaP.slice(5).reduce(function (s, x) { return s + x.valor; }, 0); listaP = listaP.slice(0, 5).concat([{ etiqueta: 'Otras', valor: otros }]); }
+    listaP.forEach(function (d) { d.color = 'var(--v600)'; });
+    if (listaP.length) G.barrasH($('#g-plat', v), listaP, { titulo: 'Por plataforma' }); else $('#g-plat', v).innerHTML = '<div class="vacio-estado">Sin datos en el periodo.</div>';
+    $('#t-plat', v).innerHTML = G.tablaDatos(['Plataforma', 'Tickets'], listaP.map(function (d) { return [d.etiqueta, d.valor]; }));
+
+    var filas = st.perfiles.map(function (p) {
+      var res = resEnR.filter(function (t) { return t.asignado_a === p.id; }).length;
+      var pen = abiertos.filter(function (t) { return t.asignado_a === p.id; }).length;
+      return { etiqueta: p.nombre, res: res, pen: pen };
+    }).filter(function (f) { return f.res + f.pen > 0; }).sort(function (a, b) { return (b.res + b.pen) - (a.res + a.pen); });
+    var segs = function (f) { return [{ nombre: 'Resueltos', valor: f.res, color: colRes }, { nombre: 'Pendientes', valor: f.pen, color: colRec }]; };
+    $('#ley-equipo', v).innerHTML = G.leyenda([{ nombre: 'Resueltos', color: colRes }, { nombre: 'Pendientes', color: colRec }]);
+    if (filas.length) G.apiladasH($('#g-equipo', v), filas.map(function (f) { return { etiqueta: f.etiqueta, segmentos: segs(f) }; }), { titulo: 'Desempeño por integrante' });
+    else $('#g-equipo', v).innerHTML = '<div class="vacio-estado">Aún no hay tickets asignados.</div>';
+    $('#t-equipo', v).innerHTML = G.tablaDatos(['Integrante', 'Resueltos', 'Pendientes', '% resuelto'], filas.map(function (f) { return [f.etiqueta, f.res, f.pen, S.pct(f.res, f.res + f.pen) + ' %']; }));
+  }
+
+  /* =================================================================
+     Vista: Desempeño personal (propio o de un integrante)
+     ================================================================= */
+  function metricasPersona(id, desde) {
+    var suyos = st.tickets.filter(function (t) { return t.asignado_a === id; });
+    var asigEnR = suyos.filter(function (t) { return new Date(t.asignado_en || t.creado_en) >= desde; });
+    var resEnR = suyos.filter(function (t) { return t.resuelto_en && new Date(t.resuelto_en) >= desde; });
+    var pend = suyos.filter(ABIERTO);
+    return { suyos: suyos, asigEnR: asigEnR, resEnR: resEnR, pend: pend, prom: promedioMs(resEnR, 'asignado_en') };
+  }
+
+  function vistaPersona(v, id, propio) {
+    var p = st.porId[id];
+    if (!p) { v.innerHTML = '<div class="card vacio-estado">' + icono('perfil', 32) + '<b>Integrante no encontrado</b><a href="#/equipo">Volver al equipo</a></div>'; return; }
+    var desde = inicioRango(st.rango), m = metricasPersona(id, desde);
+    var totalHist = m.suyos.length, resHist = m.suyos.filter(function (t) { return !ABIERTO(t); }).length;
+
+    v.innerHTML = '<div class="cab-pagina"><div style="display:flex;align-items:center;gap:14px">' +
+        (propio ? '' : '<a class="btn btn-terciario btn-icono" href="#/equipo" aria-label="Volver al equipo">' + icono('regresar', 20) + '</a>') +
+        S.avatar(p.nombre, 'lg') + '<div><h1>' + (propio ? 'Mi desempeño' : esc(p.nombre)) + '</h1><p>' + (propio ? esc(p.nombre) + ' · ' : '') + (p.rol === 'coordinador' ? 'Coordinador' : 'Agente') + (p.area ? ' · ' + esc(p.area) : '') + '</p></div></div>' +
+        selectorRango() + '</div>' +
+      '<div class="kpis">' +
+        kpi('Asignados', 'asignar', S.num(m.asigEnR.length), 'en el periodo') +
+        kpi('Resueltos', 'exito', S.num(m.resEnR.length), 'en el periodo') +
+        kpi('Pendientes', 'pendiente', S.num(m.pend.length), S.num(m.pend.filter(function (t) { return t.estado === 'en_proceso'; }).length) + ' en proceso') +
+        kpi('Tiempo promedio', 'reloj', S.duracion(m.prom), 'de la asignación a la resolución') +
+      '</div>' +
+      '<div class="graficas">' +
+        '<section class="card gcard"><div class="card-head"><div><h3>Avance histórico</h3><p>Tickets resueltos sobre el total asignado</p></div></div>' +
+          '<div class="card-body"><div class="anillo">' + G.anillo(resHist, totalHist, 'var(--ok-c)') +
+          '<div class="leyenda-anillo"><span class="leyenda" style="margin:0"><span><i style="background:var(--ok-c)"></i>Resueltos: <b>' + S.num(resHist) + '</b></span></span>' +
+          '<span class="leyenda" style="margin:0"><span><i style="background:var(--surface-2);border:1px solid var(--border-e)"></i>Pendientes: <b>' + S.num(totalHist - resHist) + '</b></span></span>' +
+          '<span class="nota">Total asignado: ' + S.num(totalHist) + '</span></div></div></div></section>' +
+        tarjetaGraf('ptipo', 'Por categoría', 'Resueltos en el periodo y pendientes actuales') +
+        tarjetaGraf('ptend', 'Asignados y resueltos', 'Evolución en el periodo', true) +
+      '</div>' +
+      '<section class="card"><div class="card-head"><h3>' + icono('checklist', 20) + (propio ? 'Mis pendientes' : 'Pendientes de ' + esc(p.nombre.split(' ')[0])) + '</h3><span class="cuenta-num">' + m.pend.length + '</span></div><div id="p-tabla"></div></section>';
+    enlazarRango(v, function () { vistaPersona(v, id, propio); });
+    enlazarAlternar(v);
+
+    var colRes = 'var(--ok-c)', colAsig = 'var(--info-c)';
+    var filas = S.ORDEN_TIPOS_GRAF.map(function (k) {
+      return { etiqueta: S.TIPOS[k].plural, segmentos: [
+        { nombre: 'Resueltos', valor: m.resEnR.filter(function (t) { return t.tipo === k; }).length, color: colRes },
+        { nombre: 'Pendientes', valor: m.pend.filter(function (t) { return t.tipo === k; }).length, color: colAsig }] };
+    });
+    $('#ley-ptipo', v).innerHTML = G.leyenda([{ nombre: 'Resueltos', color: colRes }, { nombre: 'Pendientes', color: colAsig }]);
+    G.apiladasH($('#g-ptipo', v), filas, { titulo: 'Por categoría' });
+    $('#t-ptipo', v).innerHTML = G.tablaDatos(['Categoría', 'Resueltos', 'Pendientes'], filas.map(function (f) { return [f.etiqueta, f.segmentos[0].valor, f.segmentos[1].valor]; }));
+
+    var serie = serieTiempo(desde, [
+      { nombre: 'Asignados', color: colAsig, fechas: m.asigEnR.map(function (t) { return t.asignado_en || t.creado_en; }) },
+      { nombre: 'Resueltos', color: colRes, fechas: m.resEnR.map(function (t) { return t.resuelto_en; }) }
+    ]);
+    $('#ley-ptend', v).innerHTML = G.leyenda(serie.series, true);
+    G.lineas($('#g-ptend', v), serie, { titulo: 'Asignados y resueltos', alto: 220 });
+    $('#t-ptend', v).innerHTML = G.tablaDatos(['Periodo', 'Asignados', 'Resueltos'], serie.titulos.map(function (e, i) { return [e, serie.series[0].valores[i], serie.series[1].valores[i]]; }));
+
+    pintarTabla($('#p-tabla', v), ordenar(m.pend, 'prioridad'));
+  }
+
+  /* =================================================================
+     Vista: Equipo
+     ================================================================= */
+  function vistaEquipo(v) {
+    var desde = inicioRango(st.rango);
+    v.innerHTML = '<div class="cab-pagina"><div><h1>Equipo</h1><p>Carga de trabajo y resultados de cada integrante. Selecciona una tarjeta para ver sus gráficas.</p></div>' + selectorRango() + '</div>' +
+      '<div class="miembros">' + st.perfiles.slice().sort(function (a, b) { return (b.activo - a.activo) || a.nombre.localeCompare(b.nombre); }).map(function (p) {
+        var m = metricasPersona(p.id, desde);
+        var tot = m.resEnR.length + m.pend.length;
+        return '<article class="card miembro" data-persona="' + p.id + '" tabindex="0"' + (p.activo ? '' : ' style="opacity:.6"') + '>' +
+          '<div class="cab">' + S.avatar(p.nombre, 'lg') + '<div style="flex:1;min-width:0"><b>' + esc(p.nombre) + '</b><small>' + (p.rol === 'coordinador' ? 'Coordinador' : 'Agente') + (p.activo ? '' : ' · inactivo') + '</small></div>' +
+          (esCoord() ? '<button class="btn btn-terciario btn-icono btn-sm" data-editar-persona="' + p.id + '" aria-label="Administrar ' + esc(p.nombre) + '">' + icono('ajustes', 18) + '</button>' : '') + '</div>' +
+          '<div class="nums"><div><b>' + m.asigEnR.length + '</b><small>Asignados</small></div><div><b>' + m.resEnR.length + '</b><small>Resueltos</small></div><div><b>' + m.pend.length + '</b><small>Pendientes</small></div></div>' +
+          '<div style="display:flex;align-items:center;gap:8px"><div class="barra-progreso" style="flex:1"><i style="width:' + S.pct(m.resEnR.length, tot) + '%"></i></div><span class="nota">' + S.pct(m.resEnR.length, tot) + ' % resuelto</span></div>' +
+        '</article>';
+      }).join('') + '</div>' +
+      (esCoord() ? '<div class="alerta info" style="box-shadow:none">' + icono('info', 20) + '<div><b>Alta de nuevos integrantes</b><p>' +
+        (API.modo === 'demo' ? 'En modo demostración los usuarios son fijos.' : 'Crea el usuario en Supabase › Authentication › Users › Add user (marca «Auto confirm»). Aparecerá aquí automáticamente como agente; usa el botón de ajustes para cambiar su rol o desactivarlo.') +
+        '</p></div></div>' : '');
+    enlazarRango(v, function () { vistaEquipo(v); });
+  }
+
+  function modalPersona(id) {
+    var p = st.porId[id];
+    var m = modal('<div class="modal-head"><h3>Administrar integrante</h3><button class="btn btn-terciario btn-icono btn-sm" data-cerrar aria-label="Cerrar">' + icono('cerrar', 20) + '</button></div>' +
+      '<form id="f-persona"><div class="modal-body">' +
+        '<div class="campo"><label for="pp-nombre">Nombre</label><input class="input" id="pp-nombre" value="' + esc(p.nombre) + '" maxlength="100" autofocus></div>' +
+        '<div class="campo"><label for="pp-area">Área</label><input class="input" id="pp-area" value="' + esc(p.area || '') + '" maxlength="100"></div>' +
+        '<div class="fila"><div class="campo"><label for="pp-rol">Rol</label><select class="select" id="pp-rol"><option value="agente"' + (p.rol === 'agente' ? ' selected' : '') + '>Agente</option><option value="coordinador"' + (p.rol === 'coordinador' ? ' selected' : '') + '>Coordinador</option></select></div>' +
+        '<div class="campo"><label for="pp-act">Estado</label><select class="select" id="pp-act"><option value="1"' + (p.activo ? ' selected' : '') + '>Activo</option><option value="0"' + (!p.activo ? ' selected' : '') + '>Inactivo (sin acceso)</option></select></div></div>' +
+        '<p class="nota" style="margin:0">Usuario: <span class="mono">' + esc(p.email) + '</span></p>' +
+      '</div><div class="modal-foot"><button type="button" class="btn btn-terciario" data-cerrar>Cancelar</button><button class="btn btn-primario" type="submit">' + icono('guardar', 18) + 'Guardar</button></div></form>', { ancho: 480 });
+    $('#f-persona', m).addEventListener('submit', async function (e) {
+      e.preventDefault();
+      var c = { nombre: $('#pp-nombre', m).value.trim(), area: $('#pp-area', m).value.trim(), rol: $('#pp-rol', m).value, activo: $('#pp-act', m).value === '1' };
+      if (id === st.yo.id && (c.rol !== 'coordinador' || !c.activo) && !confirm('Vas a quitarte el rol de coordinador o desactivarte. ¿Continuar?')) return;
+      try {
+        await API.actualizarPerfil(id, c);
+        await cargarDatos(); pintarMenuUsuario();
+        m.cerrar(); pintarVistaBase(true); S.aviso('Integrante actualizado', c.nombre);
+      } catch (ex) { S.aviso('No se pudo guardar', ex.message, 'critico'); }
+    });
+  }
+
+  function modalMiPerfil() {
+    var p = st.yo;
+    var m = modal('<div class="modal-head"><h3>Mi perfil</h3><button class="btn btn-terciario btn-icono btn-sm" data-cerrar aria-label="Cerrar">' + icono('cerrar', 20) + '</button></div>' +
+      '<form id="f-yo"><div class="modal-body">' +
+        '<div style="display:flex;align-items:center;gap:12px">' + S.avatar(p.nombre, 'lg') + '<div><b>' + esc(p.nombre) + '</b><div class="nota">' + esc(p.email) + ' · ' + (p.rol === 'coordinador' ? 'Coordinador' : 'Agente') + '</div></div></div>' +
+        '<div class="campo"><label for="yo-nombre">Nombre</label><input class="input" id="yo-nombre" value="' + esc(p.nombre) + '" maxlength="100" autofocus></div>' +
+        '<div class="campo"><label for="yo-area">Área</label><input class="input" id="yo-area" value="' + esc(p.area || '') + '" maxlength="100"></div>' +
+      '</div><div class="modal-foot"><button type="button" class="btn btn-terciario" data-cerrar>Cancelar</button><button class="btn btn-primario" type="submit">' + icono('guardar', 18) + 'Guardar</button></div></form>', { ancho: 460 });
+    $('#f-yo', m).addEventListener('submit', async function (e) {
+      e.preventDefault();
+      try {
+        await API.actualizarPerfil(p.id, { nombre: $('#yo-nombre', m).value.trim(), area: $('#yo-area', m).value.trim() });
+        await cargarDatos(); pintarMenuUsuario(); m.cerrar(); pintarVistaBase(true); S.aviso('Perfil actualizado');
+      } catch (ex) { S.aviso('No se pudo guardar', ex.message, 'critico'); }
+    });
+  }
+
+  /* =================================================================
+     Compartir el formulario público
+     ================================================================= */
+  function modalCompartir() {
+    var base = location.href.split('#')[0].replace(/app\.html.*$/, '') + 'reportar.html';
+    var m = modal('<div class="modal-head"><h3>' + icono('vincular', 20) + ' Formulario público de reportes</h3><button class="btn btn-terciario btn-icono btn-sm" data-cerrar aria-label="Cerrar">' + icono('cerrar', 20) + '</button></div>' +
+      '<div class="modal-body">' +
+        '<p style="margin:0;color:var(--tx-2)">Cualquier persona puede enviar reportes con este enlace, sin iniciar sesión. Agrega <span class="mono">?origen=</span> para registrar automáticamente desde qué plataforma llega.</p>' +
+        '<div class="campo"><label for="c-origen">Plataforma de origen</label><select class="select" id="c-origen">' + CFG.PLATAFORMAS.filter(function (p) { return p !== 'Otra'; }).map(function (p) { return '<option>' + esc(p) + '</option>'; }).join('') + '</select></div>' +
+        '<div class="campo"><label for="c-url">Enlace</label><div style="display:flex;gap:8px"><input class="input mono" id="c-url" readonly style="font-size:12.5px"><button class="btn btn-secundario" data-copiar="c-url">' + icono('copiar', 18) + 'Copiar</button></div></div>' +
+        '<div class="campo"><label for="c-html">Código para el botón «Sugerencias» de la otra plataforma</label><textarea class="textarea mono" id="c-html" readonly style="font-size:12px;min-height:96px"></textarea>' +
+          '<div style="display:flex;justify-content:flex-end"><button class="btn btn-secundario btn-sm" data-copiar="c-html">' + icono('copiar', 16) + 'Copiar código</button></div></div>' +
+        '<a class="btn btn-primario" id="c-abrir" target="_blank" rel="noopener">' + icono('enviar', 18) + 'Abrir formulario</a>' +
+      '</div>', { ancho: 600 });
+    var act = function () {
+      var url = base + '?origen=' + encodeURIComponent($('#c-origen', m).value);
+      $('#c-url', m).value = url; $('#c-abrir', m).href = url;
+      $('#c-html', m).value = '<a href="' + url + '" target="_blank" rel="noopener">Sugerencias</a>';
+    };
+    $('#c-origen', m).addEventListener('change', act); act();
+    $$('[data-copiar]', m).forEach(function (b) { b.addEventListener('click', function () { navigator.clipboard.writeText($('#' + b.dataset.copiar, m).value).then(function () { S.aviso('Copiado al portapapeles'); }); }); });
+  }
+
+  /* =================================================================
+     Eventos globales (delegación)
+     ================================================================= */
+  function eventosGlobales() {
+    $('#btn-nuevo').addEventListener('click', modalNuevo);
+    $('#btn-menu').addEventListener('click', function () { $('#nav-lateral').classList.toggle('abierta'); });
+    var bg = $('#buscar-global'), tb;
+    bg.addEventListener('input', function () {
+      clearTimeout(tb);
+      tb = setTimeout(function () {
+        st.filtros.q = bg.value; st.filtros.estado = bg.value ? 'todos' : 'abiertos';
+        if (!/^#\/(tickets|tablero)?$/.test(st.rutaBase)) location.hash = '#/tickets'; else pintarVistaBase();
+      }, 220);
+    });
+
+    document.addEventListener('click', async function (e) {
+      var u = e.target.closest('#btn-usuario'), desp = $('#desp-usuario');
+      if (u) { var ab = desp.classList.toggle('oculto'); u.setAttribute('aria-expanded', String(!ab)); return; }
+      if (desp && !e.target.closest('#desp-usuario')) desp.classList.add('oculto');
+
+      if (e.target.closest('[data-noabrir]')) {
+        var be = e.target.closest('[data-cambiar-estado]');
+        if (be) {
+          be.disabled = true;
+          try {
+            var n = await API.actualizarTicket(+be.dataset.cambiarEstado, { estado: be.dataset.valor });
+            st.tickets = st.tickets.map(function (x) { return x.id === n.id ? n : x; });
+            S.aviso('Estado: ' + S.ESTADOS[n.estado].nombre, n.folio); pintarMenu(); pintarVistaBase(true);
+          } catch (ex) { S.aviso('No se pudo actualizar', ex.message, 'critico'); be.disabled = false; }
+        }
+        return;
+      }
+      var tk = e.target.closest('[data-ticket]');
+      if (tk && $('#vista').contains(tk)) { location.hash = '#/ticket/' + tk.dataset.ticket; return; }
+      var per = e.target.closest('[data-editar-persona]');
+      if (per) { e.stopPropagation(); modalPersona(per.dataset.editarPersona); return; }
+      var pr = e.target.closest('[data-persona]');
+      if (pr) { location.hash = pr.dataset.persona === st.yo.id ? '#/mi-desempeno' : '#/equipo/' + pr.dataset.persona; return; }
+
+      var a = e.target.closest('[data-acc]');
+      if (!a || e.target.closest('.velo.lateral')) return;
+      var acc = a.dataset.acc;
+      if (acc === 'compartir') { e.preventDefault(); modalCompartir(); }
+      else if (acc === 'perfil') modalMiPerfil();
+      else if (acc === 'tema') { S.alternarTema(); pintarMenuUsuario(); pintarVistaBase(true); }
+      else if (acc === 'salir') { await API.logout(); location.replace('index.html'); }
+      else if (acc === 'reiniciar-demo') { if (confirm('¿Borrar los datos de demostración y volver a generarlos?')) { API.reiniciarDemo(); location.reload(); } }
+      else if (acc === 'recargar') { await cargarDatos(); pintarVistaBase(true); S.aviso('Datos actualizados'); }
+      else if (acc === 'mas-tablero') { st.limiteTablero += 48; pintarVistaBase(true); }
+      else if (acc === 'mas-lista') { st.lista.limite += 100; pintarVistaBase(true); }
+      else if (acc === 'csv') { var v = $('#vista'); if (v._exportar) v._exportar(); }
+    });
+
+    document.addEventListener('change', async function (e) {
+      var s = e.target.closest('[data-asignar-rapido]');
+      if (!s || !s.value) return;
+      s.disabled = true;
+      try {
+        var n = await API.actualizarTicket(+s.dataset.asignarRapido, { asignado_a: s.value });
+        st.tickets = st.tickets.map(function (x) { return x.id === n.id ? n : x; });
+        S.aviso('Asignado a ' + nombreDe(n.asignado_a), n.folio); pintarMenu(); pintarVistaBase(true);
+      } catch (ex) { S.aviso('No se pudo asignar', ex.message, 'critico'); s.disabled = false; s.value = ''; }
+    });
+
+    document.addEventListener('keydown', function (e) {
+      if (e.key === 'Enter' && e.target.matches && e.target.matches('[data-ticket],[data-persona]')) e.target.click();
+    });
+    document.addEventListener('focusout', function () {
+      setTimeout(function () { if (st.renderPendiente && !$('.velo') && !($('#vista').contains(document.activeElement) && /INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName))) pintarVistaBase(true); }, 100);
+    });
+    var tr, ancho = window.innerWidth;
+    window.addEventListener('resize', function () {
+      clearTimeout(tr);
+      tr = setTimeout(function () { if (Math.abs(window.innerWidth - ancho) > 30) { ancho = window.innerWidth; var vv = $('#vista').dataset.vista; if (/estadisticas|mi-desempeno|equipo/.test(vv)) pintarVistaBase(true); } }, 250);
+    });
+  }
+
+  iniciar();
+})();

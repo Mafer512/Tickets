@@ -1,0 +1,113 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Enviar reporte · S.A.G.A.</title>
+<link rel="icon" href="assets/img/gsd-emblema.png">
+<link rel="stylesheet" href="assets/css/saga.css">
+</head>
+<body>
+<div class="publico">
+  <header class="cab-pub">
+    <a class="marca" href="reportar.html" aria-label="Inicio del formulario">
+      <img class="logo-claro" src="assets/img/aifa-horizontal-positivo.svg" alt="Aeropuerto Internacional Felipe Ángeles">
+      <img class="logo-oscuro" src="assets/img/aifa-horizontal-negativo.svg" alt="Aeropuerto Internacional Felipe Ángeles">
+      <span class="sep"></span>
+      <span class="saga-id"><b>S.A.G.A.</b><small>Centro de reportes</small></span>
+    </a>
+    <button class="btn btn-terciario btn-sm" id="btn-consultar" type="button"></button>
+  </header>
+
+  <main>
+    <section class="card card-destacada form-reporte" id="tarjeta">
+      <div class="encabezado">
+        <div class="cuadro" id="ic-cab"></div>
+        <div style="flex:1">
+          <h1>¿Tienes alguna idea o comentario?</h1>
+          <p>Tu mensaje llega directo al equipo de soporte.</p>
+        </div>
+        <button class="btn btn-terciario btn-icono btn-sm oculto" id="btn-cerrar-embed" type="button" aria-label="Cerrar"></button>
+      </div>
+
+      <form class="cuerpo" id="form" novalidate>
+        <div class="campo">
+          <span class="lbl" id="lbl-tipo">¿Qué quieres enviar? <span class="req">*</span></span>
+          <div class="opciones" role="radiogroup" aria-labelledby="lbl-tipo" id="tipos"></div>
+        </div>
+
+        <div class="campo">
+          <span class="lbl" id="lbl-pri">Prioridad <span class="req">*</span></span>
+          <div class="segmentos" role="radiogroup" aria-labelledby="lbl-pri" id="prioridades"></div>
+          <span class="nota" id="ayuda-pri"></span>
+        </div>
+
+        <div class="fila">
+          <div class="campo" id="c-nombre">
+            <label for="nombre">Tu nombre <span class="req">*</span></label>
+            <input class="input" id="nombre" maxlength="100" autocomplete="name" placeholder="Ej. Ana García">
+            <span class="msg-error">Escribe tu nombre.</span>
+          </div>
+          <div class="campo">
+            <label for="area">Área / Dirección <span class="opc">(opcional)</span></label>
+            <input class="input" id="area" maxlength="100" autocomplete="organization" placeholder="Ej. Coordinación de Slots">
+          </div>
+        </div>
+
+        <div class="campo">
+          <label for="plataforma">Plataforma web</label>
+          <select class="select" id="plataforma"></select>
+          <input class="input oculto" id="plataforma-otra" maxlength="80" placeholder="Escribe el nombre de la plataforma" style="margin-top:6px">
+        </div>
+
+        <div class="campo" id="c-asunto">
+          <label for="asunto">Asunto <span class="req">*</span></label>
+          <input class="input" id="asunto" maxlength="120" placeholder="Resume tu mensaje en una línea">
+          <span class="msg-error">El asunto debe tener al menos 3 caracteres.</span>
+        </div>
+
+        <div class="campo" id="c-mensaje">
+          <label for="mensaje">Tu mensaje <span class="req">*</span></label>
+          <textarea class="textarea" id="mensaje" maxlength="2000" placeholder="Escribe tu sugerencia, comentario o solicitud de ayuda aquí"></textarea>
+          <div style="display:flex;justify-content:space-between;gap:8px">
+            <span class="msg-error">Describe tu mensaje (mínimo 5 caracteres).</span>
+            <span class="contador" id="contador" style="margin-left:auto">0 / 2000</span>
+          </div>
+        </div>
+
+        <div class="campo">
+          <span class="lbl">Imagen adjunta <span class="opc">(captura de pantalla, opcional)</span></span>
+          <div class="dropzona" id="dropzona" tabindex="0" role="button" aria-label="Adjuntar imagen">
+            <span id="ic-img"></span>
+            <span>Arrastra una imagen, pégala con <kbd>Ctrl+V</kbd> o haz clic aquí</span>
+          </div>
+          <div class="preview-img oculto" id="preview">
+            <img id="preview-img" alt="Vista previa de la captura">
+            <div class="info"><b id="preview-nombre"></b><span class="nota" id="preview-tam"></span></div>
+            <button class="btn btn-terciario btn-sm" type="button" id="quitar-img"></button>
+          </div>
+          <input type="file" id="archivo" accept="image/png,image/jpeg,image/webp,image/gif" class="oculto">
+        </div>
+
+        <div class="alerta critico oculto" id="error-envio" role="alert"></div>
+
+        <button class="btn btn-primario btn-lg" type="submit" id="btn-enviar"></button>
+        <p class="aviso-priv" id="aviso-priv"></p>
+      </form>
+    </section>
+  </main>
+
+  <footer>
+    <img src="assets/img/gsd-emblema.png" alt="">
+    <span>S.A.G.A. · Aeropuerto Internacional Felipe Ángeles · Desarrollado por Grupo de Soporte Digital</span>
+  </footer>
+</div>
+
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+<script src="assets/js/config.js"></script>
+<script src="assets/js/icons.js"></script>
+<script src="assets/js/comun.js"></script>
+<script src="assets/js/api.js"></script>
+<script src="assets/js/reportar.js"></script>
+</body>
+</html>
