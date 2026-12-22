@@ -10,8 +10,8 @@
    service_role key.
    ===================================================================== */
 window.SAGA_CONFIG = {
-  SUPABASE_URL: 'https://fbpihnnkoynehimfitlj.supabase.co',
-  SUPABASE_ANON_KEY: 'sb_publishable_Gh9W17qepygmBLJPQsPj6w_UF5Hu0-4',
+  SUPABASE_URL: 'https://yldljhbtupiqawqkfzcj.supabase.co',
+  SUPABASE_ANON_KEY: 'sb_publishable_F4O1qdLwGSJ-qzbLqzWBJg_7AhKOtjF',
 
   // Si alguien escribe solo su usuario (sin @), se le agrega este dominio.
   // Ej.: con '@aifa.gob.mx', el usuario "mgarcia" entra como mgarcia@aifa.gob.mx
