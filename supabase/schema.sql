@@ -51,7 +51,8 @@ $$;
 create or replace function public.proteger_perfil()
 returns trigger language plpgsql set search_path = public as $$
 begin
-  if not public.es_coordinador() and (new.rol is distinct from old.rol or new.activo is distinct from old.activo or new.email is distinct from old.email) then
+  -- Solo aplica a usuarios de la app; el SQL Editor (postgres) queda libre
+  if current_user in ('anon', 'authenticated') and not public.es_coordinador() and (new.rol is distinct from old.rol or new.activo is distinct from old.activo or new.email is distinct from old.email) then
     raise exception 'Solo el coordinador puede cambiar roles o activar/desactivar usuarios';
   end if;
   return new;
@@ -117,7 +118,7 @@ create or replace function public.tickets_antes_actualizar()
 returns trigger language plpgsql set search_path = public as $$
 begin
   -- Un agente solo puede cambiar el estado de los tickets que tiene asignados
-  if not public.es_coordinador() then
+  if current_user in ('anon', 'authenticated') and not public.es_coordinador() then
     if (new.tipo, new.prioridad, new.asunto, new.mensaje, new.solicitante_nombre, new.solicitante_area, new.plataforma, new.imagen_path, new.asignado_a, new.folio, new.creado_en)
        is distinct from
        (old.tipo, old.prioridad, old.asunto, old.mensaje, old.solicitante_nombre, old.solicitante_area, old.plataforma, old.imagen_path, old.asignado_a, old.folio, old.creado_en) then
