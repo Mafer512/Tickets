@@ -793,7 +793,10 @@
      ================================================================= */
   function vistaEquipo(v) {
     var desde = inicioRango(st.rango);
-    v.innerHTML = '<div class="cab-pagina"><div><h1>Equipo</h1><p>Carga de trabajo y resultados de cada integrante. Selecciona una tarjeta para ver sus gráficas.</p></div>' + selectorRango() + '</div>' +
+    v.innerHTML = '<div class="cab-pagina"><div><h1>Equipo</h1><p>Carga de trabajo y resultados de cada integrante. Selecciona una tarjeta para ver sus gráficas.</p></div>' +
+      '<div style="display:flex;gap:12px;flex-wrap:wrap;align-items:center">' +
+        (esCoord() ? '<button type="button" class="btn btn-primario" id="btn-integrante">' + icono('nuevo', 18) + 'Nuevo integrante</button>' : '') +
+        selectorRango() + '</div></div>' +
       '<div class="miembros">' + st.perfiles.slice().sort(function (a, b) { return (b.activo - a.activo) || a.nombre.localeCompare(b.nombre); }).map(function (p) {
         var m = metricasPersona(p.id, desde);
         var tot = m.resEnR.length + m.pend.length;
@@ -803,11 +806,70 @@
           '<div class="nums"><div><b>' + m.asigEnR.length + '</b><small>Asignados</small></div><div><b>' + m.resEnR.length + '</b><small>Resueltos</small></div><div><b>' + m.pend.length + '</b><small>Pendientes</small></div></div>' +
           '<div style="display:flex;align-items:center;gap:8px"><div class="barra-progreso" style="flex:1"><i style="width:' + S.pct(m.resEnR.length, tot) + '%"></i></div><span class="nota">' + S.pct(m.resEnR.length, tot) + ' % resuelto</span></div>' +
         '</article>';
-      }).join('') + '</div>' +
-      (esCoord() ? '<div class="alerta info" style="box-shadow:none">' + icono('info', 20) + '<div><b>Alta de nuevos integrantes</b><p>' +
-        (API.modo === 'demo' ? 'En modo demostración los usuarios son fijos.' : 'Crea el usuario en Supabase › Authentication › Users › Add user (marca «Auto confirm»). Aparecerá aquí automáticamente como agente; usa el botón de ajustes para cambiar su rol o desactivarlo.') +
-        '</p></div></div>' : '');
+      }).join('') + '</div>';
     enlazarRango(v, function () { vistaEquipo(v); });
+    var bi = $('#btn-integrante', v);
+    if (bi) bi.addEventListener('click', modalNuevoIntegrante);
+  }
+
+  function generarClave() {
+    var c = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789', r = new Uint32Array(12), s = '';
+    crypto.getRandomValues(r);
+    for (var i = 0; i < r.length; i++) s += c.charAt(r[i] % c.length);
+    return s.slice(0, 4) + '-' + s.slice(4, 8) + '-' + s.slice(8);
+  }
+
+  function campoClave(id, etiqueta, ayuda) {
+    return '<div class="campo"><label for="' + id + '">' + etiqueta + '</label>' +
+      '<div style="display:flex;gap:8px"><input class="input mono" id="' + id + '" type="text" minlength="8" maxlength="72" autocomplete="new-password" spellcheck="false" required style="flex:1">' +
+      '<button type="button" class="btn btn-secundario" data-generar="' + id + '">' + icono('actualizar', 18) + 'Generar</button></div>' +
+      (ayuda ? '<small class="nota">' + ayuda + '</small>' : '') + '</div>';
+  }
+
+  function enlazarGenerar(m) {
+    $$('[data-generar]', m).forEach(function (b) {
+      b.addEventListener('click', function () { var i = $('#' + b.dataset.generar, m); i.value = generarClave(); i.focus(); i.select(); });
+    });
+  }
+
+  function modalNuevoIntegrante() {
+    var dominio = window.SAGA_CONFIG.DOMINIO_USUARIOS;
+    var m = modal('<div class="modal-head"><h3>' + icono('equipo', 20) + ' Nuevo integrante</h3><button class="btn btn-terciario btn-icono btn-sm" data-cerrar aria-label="Cerrar">' + icono('cerrar', 20) + '</button></div>' +
+      '<form id="f-integrante"><div class="modal-body">' +
+        '<div class="campo"><label for="ni-nombre">Nombre completo</label><input class="input" id="ni-nombre" maxlength="100" required autofocus></div>' +
+        '<div class="campo"><label for="ni-email">Correo</label><input class="input" id="ni-email" type="' + (dominio ? 'text' : 'email') + '" maxlength="120" required autocomplete="off" spellcheck="false" placeholder="' + (dominio ? 'usuario' : 'nombre@dominio.com') + '">' +
+          '<small class="nota">Con este correo y la contraseña inicia sesión.</small></div>' +
+        '<div class="fila"><div class="campo"><label for="ni-area">Área</label><input class="input" id="ni-area" maxlength="100" value="' + esc(st.yo.area || '') + '"></div>' +
+        '<div class="campo"><label for="ni-rol">Rol</label><select class="select" id="ni-rol"><option value="agente">Agente</option><option value="coordinador">Coordinador</option></select></div></div>' +
+        campoClave('ni-pass', 'Contraseña inicial', 'Mínimo 8 caracteres. Compártela en persona o por un canal seguro.') +
+      '</div><div class="modal-foot"><button type="button" class="btn btn-terciario" data-cerrar>Cancelar</button><button class="btn btn-primario" type="submit">' + icono('guardar', 18) + 'Crear integrante</button></div></form>', { ancho: 520 });
+    $('#ni-pass', m).value = generarClave();
+    enlazarGenerar(m);
+    $('#f-integrante', m).addEventListener('submit', async function (e) {
+      e.preventDefault();
+      var btn = $('button[type="submit"]', m);
+      var d = { nombre: $('#ni-nombre', m).value.trim(), email: $('#ni-email', m).value.trim(), area: $('#ni-area', m).value.trim(), rol: $('#ni-rol', m).value, password: $('#ni-pass', m).value };
+      btn.disabled = true;
+      try {
+        await API.crearUsuario(d);
+        await cargarDatos();
+        m.cerrar(); pintarVistaBase(true);
+        modalCredenciales(d);
+      } catch (ex) { S.aviso('No se pudo crear el integrante', ex.message, 'critico'); btn.disabled = false; }
+    });
+  }
+
+  function modalCredenciales(d) {
+    var texto = 'Gestor de Tickets S.A.G.A.\n' + location.href.split('#')[0].replace(/app\.html.*$/, '') + '\nUsuario: ' + d.email + '\nContraseña: ' + d.password;
+    var m = modal('<div class="modal-head"><h3>' + icono('exito', 20) + ' Integrante creado</h3><button class="btn btn-terciario btn-icono btn-sm" data-cerrar aria-label="Cerrar">' + icono('cerrar', 20) + '</button></div>' +
+      '<div class="modal-body">' +
+        '<p style="margin:0"><b>' + esc(d.nombre) + '</b> ya puede iniciar sesión como ' + (d.rol === 'coordinador' ? 'coordinador' : 'agente') + '. Estos son sus datos de acceso:</p>' +
+        '<pre class="mono" style="margin:0;padding:12px;border-radius:8px;background:var(--surface-2);white-space:pre-wrap;word-break:break-all">' + esc(texto) + '</pre>' +
+        '<p class="nota" style="margin:0">La contraseña no se vuelve a mostrar. Si se pierde, puedes asignar una nueva desde el botón de ajustes del integrante.</p>' +
+      '</div><div class="modal-foot"><button type="button" class="btn btn-secundario" id="cp-cred">' + icono('copiar', 18) + 'Copiar datos</button><button type="button" class="btn btn-primario" data-cerrar>Listo</button></div>', { ancho: 500 });
+    $('#cp-cred', m).addEventListener('click', function () {
+      navigator.clipboard.writeText(texto).then(function () { S.aviso('Datos copiados'); }, function () { S.aviso('No se pudo copiar', 'Selecciona el texto y cópialo manualmente.', 'aviso'); });
+    });
   }
 
   function modalPersona(id) {
@@ -819,7 +881,22 @@
         '<div class="fila"><div class="campo"><label for="pp-rol">Rol</label><select class="select" id="pp-rol"><option value="agente"' + (p.rol === 'agente' ? ' selected' : '') + '>Agente</option><option value="coordinador"' + (p.rol === 'coordinador' ? ' selected' : '') + '>Coordinador</option></select></div>' +
         '<div class="campo"><label for="pp-act">Estado</label><select class="select" id="pp-act"><option value="1"' + (p.activo ? ' selected' : '') + '>Activo</option><option value="0"' + (!p.activo ? ' selected' : '') + '>Inactivo (sin acceso)</option></select></div></div>' +
         '<p class="nota" style="margin:0">Usuario: <span class="mono">' + esc(p.email) + '</span></p>' +
+        '<details id="pp-clave-box"><summary style="cursor:pointer;font-weight:600">' + icono('llave', 16) + ' Asignar nueva contraseña</summary>' +
+          '<div style="display:grid;gap:12px;margin-top:12px">' + campoClave('pp-clave', 'Nueva contraseña', 'Se aplica al instante. Compártela por un canal seguro.') +
+          '<div><button type="button" class="btn btn-secundario" id="pp-clave-ok">' + icono('candado', 18) + 'Cambiar contraseña</button></div></div></details>' +
       '</div><div class="modal-foot"><button type="button" class="btn btn-terciario" data-cerrar>Cancelar</button><button class="btn btn-primario" type="submit">' + icono('guardar', 18) + 'Guardar</button></div></form>', { ancho: 480 });
+    $('#pp-clave', m).required = false; $('#pp-clave', m).removeAttribute('minlength');
+    enlazarGenerar(m);
+    $('#pp-clave-ok', m).addEventListener('click', async function () {
+      var b = this, clave = $('#pp-clave', m).value;
+      if (clave.length < 8) { S.aviso('Contraseña muy corta', 'Debe tener al menos 8 caracteres.', 'aviso'); return; }
+      b.disabled = true;
+      try {
+        await API.cambiarContrasena(id, clave);
+        m.cerrar();
+        modalCredenciales({ nombre: p.nombre, email: p.email, rol: p.rol, password: clave });
+      } catch (ex) { S.aviso('No se pudo cambiar la contraseña', ex.message, 'critico'); b.disabled = false; }
+    });
     $('#f-persona', m).addEventListener('submit', async function (e) {
       e.preventDefault();
       var c = { nombre: $('#pp-nombre', m).value.trim(), area: $('#pp-area', m).value.trim(), rol: $('#pp-rol', m).value, activo: $('#pp-act', m).value === '1' };

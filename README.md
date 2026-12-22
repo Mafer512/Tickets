@@ -33,13 +33,13 @@ Si `assets/js/config.js` no tiene datos de Supabase, todo funciona en **modo dem
 ### 1. Supabase
 1. Crea un proyecto en [supabase.com](https://supabase.com) (o usa el que ya tienen).
 2. En **SQL Editor** pega y ejecuta completo `supabase/schema.sql`. Crea tablas, reglas de seguridad, el bucket privado `capturas` y activa el tiempo real.
-3. En **Authentication › Users › Add user** crea a cada integrante (correo + contraseña, marca *Auto confirm user*).
-4. Haz coordinador a quien corresponda (SQL Editor):
+3. Crea **solo al primer coordinador** en **Authentication › Users › Add user** (correo + contraseña, marca *Auto confirm user*).
+4. Hazlo coordinador (SQL Editor):
    ```sql
    update public.perfiles set rol = 'coordinador', nombre = 'Nombre Apellido'
     where email = 'correo@dominio.com';
    ```
-   Los demás quedan como agentes; el coordinador puede cambiar nombres, roles o desactivarlos desde **Equipo**.
+   A partir de ahí, el coordinador da de alta al resto desde **Equipo › Nuevo integrante** (nombre, correo, área, rol y contraseña inicial). En el botón de ajustes de cada integrante puede cambiar nombre, rol, desactivarlo o asignarle una nueva contraseña.
 5. En **Authentication › Sign In / Providers** desactiva *Allow new users to sign up* para que nadie se registre por su cuenta.
 
 ### 2. Configuración

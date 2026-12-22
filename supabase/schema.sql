@@ -298,6 +298,85 @@ revoke all on function public.consultar_folio(text) from public;
 grant execute on function public.consultar_folio(text) to anon, authenticated;
 
 -- ---------------------------------------------------------------------
+-- 5b. Alta de integrantes y cambio de contraseña desde la app
+--     Solo el coordinador puede usarlas. El perfil se crea solo con el
+--     disparador al_crear_usuario; aquí se completan área y rol.
+-- ---------------------------------------------------------------------
+create or replace function public.crear_usuario(
+  p_email text, p_password text, p_nombre text, p_area text default '', p_rol text default 'agente'
+) returns uuid
+language plpgsql security definer set search_path = public, extensions as $$
+declare
+  v_id uuid := gen_random_uuid();
+  v_email text := lower(trim(p_email));
+begin
+  if not public.es_coordinador() then
+    raise exception 'Solo el coordinador puede dar de alta integrantes';
+  end if;
+  if v_email !~ '^[^@\s]+@[^@\s]+\.[^@\s]+$' then
+    raise exception 'El correo no es válido';
+  end if;
+  if char_length(coalesce(p_password, '')) < 8 then
+    raise exception 'La contraseña debe tener al menos 8 caracteres';
+  end if;
+  if char_length(trim(coalesce(p_nombre, ''))) < 2 then
+    raise exception 'Escribe el nombre del integrante';
+  end if;
+  if p_rol not in ('agente', 'coordinador') then
+    raise exception 'Rol no válido';
+  end if;
+  if exists (select 1 from auth.users where lower(email) = v_email) then
+    raise exception 'Ya existe un usuario con ese correo';
+  end if;
+
+  insert into auth.users (
+    instance_id, id, aud, role, email, encrypted_password, email_confirmed_at,
+    raw_app_meta_data, raw_user_meta_data, created_at, updated_at,
+    confirmation_token, recovery_token, email_change_token_new, email_change,
+    email_change_token_current, phone_change, phone_change_token, reauthentication_token
+  ) values (
+    '00000000-0000-0000-0000-000000000000', v_id, 'authenticated', 'authenticated', v_email,
+    crypt(p_password, gen_salt('bf')), now(),
+    '{"provider":"email","providers":["email"]}'::jsonb,
+    jsonb_build_object('nombre', trim(p_nombre)), now(), now(),
+    '', '', '', '', '', '', '', ''
+  );
+
+  insert into auth.identities (id, provider_id, user_id, identity_data, provider, last_sign_in_at, created_at, updated_at)
+  values (gen_random_uuid(), v_id::text, v_id,
+          jsonb_build_object('sub', v_id::text, 'email', v_email, 'email_verified', true),
+          'email', now(), now(), now());
+
+  update public.perfiles
+     set nombre = left(trim(p_nombre), 100), area = left(coalesce(trim(p_area), ''), 100), rol = p_rol
+   where id = v_id;
+  return v_id;
+end $$;
+
+create or replace function public.cambiar_contrasena_usuario(p_id uuid, p_password text)
+returns void
+language plpgsql security definer set search_path = public, extensions as $$
+begin
+  if not public.es_coordinador() then
+    raise exception 'Solo el coordinador puede cambiar contraseñas de otros integrantes';
+  end if;
+  if char_length(coalesce(p_password, '')) < 8 then
+    raise exception 'La contraseña debe tener al menos 8 caracteres';
+  end if;
+  update auth.users
+     set encrypted_password = crypt(p_password, gen_salt('bf')),
+         email_confirmed_at = coalesce(email_confirmed_at, now()),
+         updated_at = now()
+   where id = p_id;
+  if not found then raise exception 'El usuario no existe'; end if;
+end $$;
+
+revoke all on function public.crear_usuario(text, text, text, text, text) from public, anon;
+grant execute on function public.crear_usuario(text, text, text, text, text) to authenticated;
+revoke all on function public.cambiar_contrasena_usuario(uuid, text) from public, anon;
+grant execute on function public.cambiar_contrasena_usuario(uuid, text) to authenticated;
+
+-- ---------------------------------------------------------------------
 -- 6. Almacenamiento de capturas (bucket privado, máx. 5 MB, solo imágenes)
 -- ---------------------------------------------------------------------
 insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_types)

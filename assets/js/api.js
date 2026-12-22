@@ -22,6 +22,7 @@
     if (/Email not confirmed/i.test(m)) return 'El correo de este usuario aún no está confirmado.';
     if (/Failed to fetch|NetworkError/i.test(m)) return 'No hay conexión con el servidor. Revisa tu red e intenta de nuevo.';
     if (/row-level security|permission denied/i.test(m)) return 'No tienes permiso para realizar esta acción.';
+    if (/schema cache|Could not find the (function|table)/i.test(m)) return 'La base de datos no está actualizada. Ejecuta de nuevo supabase/schema.sql en el SQL Editor de Supabase.';
     if (/check constraint/i.test(m)) return 'Algún dato no cumple con el formato permitido (revisa longitudes de asunto y mensaje).';
     return m;
   }
@@ -71,6 +72,12 @@
         var p = chk(await sb.from('perfiles').update(cambios).eq('id', id).select().single());
         if (perfilActual && id === perfilActual.id) perfilActual = p;
         return p;
+      },
+      async crearUsuario(d) {
+        return chk(await sb.rpc('crear_usuario', { p_email: normalizarUsuario(d.email), p_password: d.password, p_nombre: d.nombre, p_area: d.area || '', p_rol: d.rol || 'agente' }));
+      },
+      async cambiarContrasena(id, pass) {
+        chk(await sb.rpc('cambiar_contrasena_usuario', { p_id: id, p_password: pass }));
       },
       async tickets() {
         return chk(await sb.from('tickets').select('*').order('creado_en', { ascending: false }).limit(5000));
@@ -277,6 +284,26 @@
         if (id === perfilActual.id) perfilActual = sinPass(res);
         return sinPass(res);
       },
+      async crearUsuario(d) {
+        requiereSesion(); await espera(200);
+        if (!esCoord()) throw new Error('Solo el coordinador puede dar de alta integrantes.');
+        var email = String(d.email || '').trim().toLowerCase().split('@')[0];
+        if (!email) throw new Error('El correo no es válido.');
+        if (String(d.password || '').length < 8) throw new Error('La contraseña debe tener al menos 8 caracteres.');
+        if (String(d.nombre || '').trim().length < 2) throw new Error('Escribe el nombre del integrante.');
+        var us = leer(K.u, []);
+        if (us.some(function (u) { return u.email === email; })) throw new Error('Ya existe un usuario con ese correo.');
+        var id = 'u-' + Date.now().toString(36);
+        us.push({ id: id, email: email, nombre: d.nombre.trim(), area: (d.area || '').trim(), rol: d.rol || 'agente', activo: true, pass: d.password, creado_en: ahora() });
+        guardar(K.u, us);
+        return id;
+      },
+      async cambiarContrasena(id, pass) {
+        requiereSesion();
+        if (!esCoord()) throw new Error('Solo el coordinador puede cambiar contraseñas de otros integrantes.');
+        if (String(pass || '').length < 8) throw new Error('La contraseña debe tener al menos 8 caracteres.');
+        guardar(K.u, leer(K.u, []).map(function (u) { if (u.id === id) u.pass = pass; return u; }));
+      },
       async tickets() {
         requiereSesion(); await espera(120);
         return leer(K.t, []).sort(function (a, b) { return b.creado_en < a.creado_en ? -1 : 1; });
@@ -351,7 +378,7 @@
   function backendSinConexion() {
     var err = function () { return Promise.reject(new Error('No se pudo cargar la conexión con el servidor. Revisa tu red y recarga la página.')); };
     return { modo: 'sin-conexion', login: err, logout: err, sesion: function () { return Promise.resolve(null); }, perfil: function () { return null; },
-      perfiles: err, actualizarPerfil: err, tickets: err, crearTicketInterno: err, crearTicketPublico: err, consultarFolio: err,
+      perfiles: err, actualizarPerfil: err, crearUsuario: err, cambiarContrasena: err, tickets: err, crearTicketInterno: err, crearTicketPublico: err, consultarFolio: err,
       actualizarTicket: err, eliminarTicket: err, actividad: err, comentar: err, urlImagen: err, suscribir: function () { return function () {}; } };
   }
 
