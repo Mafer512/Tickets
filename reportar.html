@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Enviar reporte · S.A.G.A.</title>
+<title>Enviar reporte · AIFA</title>
 <link rel="icon" href="assets/img/gsd-emblema.png">
 <link rel="stylesheet" href="assets/css/saga.css">
 </head>
@@ -13,8 +13,6 @@
     <a class="marca" href="reportar.html" aria-label="Inicio del formulario">
       <img class="logo-claro" src="assets/img/aifa-horizontal-positivo.svg" alt="Aeropuerto Internacional Felipe Ángeles">
       <img class="logo-oscuro" src="assets/img/aifa-horizontal-negativo.svg" alt="Aeropuerto Internacional Felipe Ángeles">
-      <span class="sep"></span>
-      <span class="saga-id"><b>S.A.G.A.</b><small>Centro de reportes</small></span>
     </a>
     <button class="btn btn-terciario btn-sm" id="btn-consultar" type="button"></button>
   </header>
@@ -34,9 +32,10 @@
         <div class="campo">
           <span class="lbl" id="lbl-tipo">¿Qué quieres enviar? <span class="req">*</span></span>
           <div class="opciones" role="radiogroup" aria-labelledby="lbl-tipo" id="tipos"></div>
+          <span class="nota desc-tipo" id="desc-tipo"></span>
         </div>
 
-        <div class="campo">
+        <div class="campo" id="c-prioridad">
           <span class="lbl" id="lbl-pri">Prioridad <span class="req">*</span></span>
           <div class="segmentos" role="radiogroup" aria-labelledby="lbl-pri" id="prioridades"></div>
           <span class="nota" id="ayuda-pri"></span>
@@ -97,10 +96,6 @@
     </section>
   </main>
 
-  <footer>
-    <img src="assets/img/gsd-emblema.png" alt="">
-    <span>S.A.G.A. · Aeropuerto Internacional Felipe Ángeles · Desarrollado por Grupo de Soporte Digital</span>
-  </footer>
 </div>
 
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
@@ -108,6 +103,8 @@
 <script src="assets/js/icons.js"></script>
 <script src="assets/js/comun.js"></script>
 <script src="assets/js/api.js"></script>
+<script src="assets/js/asistente-datos.js"></script>
+<script src="assets/js/asistente.js"></script>
 <script src="assets/js/reportar.js"></script>
 </body>
 </html>

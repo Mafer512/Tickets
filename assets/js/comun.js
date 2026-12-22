@@ -13,6 +13,24 @@
   var ORDEN_TIPOS = ['sugerencia', 'opinion', 'consulta', 'incidencia'];
   // Orden de series en gráficas: validado para daltonismo (pares adyacentes)
   var ORDEN_TIPOS_GRAF = ['sugerencia', 'opinion', 'incidencia', 'consulta'];
+  // Solo incidencias y consultas son tickets; ideas y opiniones van a la Comunidad
+  var TIPOS_TICKET = ['incidencia', 'consulta'];
+  var TIPOS_COMUNIDAD = ['sugerencia', 'opinion'];
+
+  var ESTADOS_COMUNIDAD = {
+    abierta:      { nombre: 'Abierta',      icono: 'opinion',   color: 'var(--info-c)' },
+    en_analisis:  { nombre: 'En análisis',  icono: 'proceso',   color: 'var(--warn-c)' },
+    aceptada:     { nombre: 'Aceptada',     icono: 'checklist', color: 'var(--v600)' },
+    implementada: { nombre: 'Implementada', icono: 'exito',     color: 'var(--ok-c)' },
+    cerrada:      { nombre: 'Cerrada',      icono: 'cancelado', color: 'var(--mute-c)' }
+  };
+  var ORDEN_ESTADOS_COMUNIDAD = ['abierta', 'en_analisis', 'aceptada', 'implementada', 'cerrada'];
+
+  var ESTADOS_CHAT = {
+    esperando: { nombre: 'En espera', icono: 'reloj',     color: 'var(--crit-c)' },
+    activa:    { nombre: 'En curso',  icono: 'comunicacion', color: 'var(--ok-c)' },
+    cerrada:   { nombre: 'Cerrada',   icono: 'cancelado', color: 'var(--mute-c)' }
+  };
 
   var PRIORIDADES = {
     baja:    { nombre: 'Baja',    icono: 'desplegar',   color: 'var(--mute-c)', peso: 1 },
@@ -105,6 +123,18 @@
     setTimeout(function () { el.style.transition = 'opacity .3s'; el.style.opacity = '0'; setTimeout(function () { el.remove(); }, 300); }, ms || (tipo === 'critico' ? 7000 : 4000));
   }
 
+  /* Marcado ligero del asistente: [[botón]], {{tecla}}, ``dato`` */
+  function marcado(s) {
+    return esc(s)
+      .replace(/\[\[(.+?)\]\]/g, '<b class="ui">$1</b>')
+      .replace(/\{\{(.+?)\}\}/g, '<kbd>$1</kbd>')
+      .replace(/``(.+?)``/g, '<code>$1</code>');
+  }
+  function chipEstadoCom(k) {
+    var E = ESTADOS_COMUNIDAD[k] || { nombre: k, color: 'var(--n400)' };
+    return '<span class="chip"><i class="punto" style="background:' + E.color + '"></i>' + esc(E.nombre) + '</span>';
+  }
+
   /* ---------- Tema claro / oscuro ---------- */
   function aplicarTema(t) {
     if (t === 'oscuro') document.documentElement.setAttribute('data-tema', 'oscuro');
@@ -172,6 +202,9 @@
     TIPOS: TIPOS, ORDEN_TIPOS: ORDEN_TIPOS, ORDEN_TIPOS_GRAF: ORDEN_TIPOS_GRAF,
     PRIORIDADES: PRIORIDADES, ORDEN_PRIORIDADES: ORDEN_PRIORIDADES,
     ESTADOS: ESTADOS, ORDEN_ESTADOS: ORDEN_ESTADOS,
+    TIPOS_TICKET: TIPOS_TICKET, TIPOS_COMUNIDAD: TIPOS_COMUNIDAD,
+    ESTADOS_COMUNIDAD: ESTADOS_COMUNIDAD, ORDEN_ESTADOS_COMUNIDAD: ORDEN_ESTADOS_COMUNIDAD, ESTADOS_CHAT: ESTADOS_CHAT,
+    marcado: marcado, chipEstadoCom: chipEstadoCom,
     esc: esc, iniciales: iniciales, $: $, $$: $$,
     fechaHora: fechaHora, fecha: fecha, diaCorto: diaCorto, claveDia: claveDia, relativo: relativo, duracion: duracion, num: num, pct: pct,
     chipTipo: chipTipo, chipPrioridad: chipPrioridad, chipEstado: chipEstado, avatar: avatar,

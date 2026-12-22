@@ -89,6 +89,10 @@ create table if not exists public.tickets (
   actualizado_en      timestamptz not null default now()
 );
 
+-- Clave privada que recibe quien envía el reporte (para que el asistente
+-- pueda anotar o resolver su propio folio sin iniciar sesión)
+alter table public.tickets add column if not exists token_publico uuid not null default gen_random_uuid();
+
 create index if not exists tickets_estado_idx on public.tickets (estado);
 create index if not exists tickets_asignado_idx on public.tickets (asignado_a);
 create index if not exists tickets_creado_idx on public.tickets (creado_en desc);
@@ -254,16 +258,22 @@ grant execute on function public.es_coordinador() to authenticated;
 --    El público NO tiene acceso directo a las tablas: solo a estas dos
 --    funciones, que validan los datos y devuelven el mínimo necesario.
 -- ---------------------------------------------------------------------
+-- Desde la v2 devuelve { id, folio, token } y solo acepta incidencias y
+-- consultas: las ideas y opiniones van a la Comunidad (sección 9).
+drop function if exists public.crear_ticket_publico(text, text, text, text, text, text, text, text, text, text);
 create or replace function public.crear_ticket_publico(
   p_tipo text, p_prioridad text, p_asunto text, p_mensaje text,
   p_nombre text, p_area text default '', p_plataforma text default 'Web',
   p_pagina text default '', p_navegador text default '', p_imagen_path text default null
-) returns text
+) returns jsonb
 language plpgsql security definer set search_path = public as $$
 declare
-  v_folio text;
+  v_t public.tickets;
   v_recientes int;
 begin
+  if p_tipo not in ('incidencia', 'consulta') then
+    raise exception 'Las ideas y opiniones se publican en la comunidad, no como ticket';
+  end if;
   -- Freno básico contra envíos masivos
   select count(*) into v_recientes from public.tickets
    where origen = 'publico' and creado_en > now() - interval '1 minute';
@@ -280,8 +290,8 @@ begin
   values (p_tipo, coalesce(nullif(p_prioridad, ''), 'media'), trim(p_asunto), trim(p_mensaje), trim(p_nombre),
           left(coalesce(trim(p_area), ''), 100), left(coalesce(nullif(trim(p_plataforma), ''), 'Web'), 80),
           left(coalesce(p_pagina, ''), 500), left(coalesce(p_navegador, ''), 200), p_imagen_path, 'publico')
-  returning folio into v_folio;
-  return v_folio;
+  returning * into v_t;
+  return jsonb_build_object('id', v_t.id, 'folio', v_t.folio, 'token', v_t.token_publico);
 end $$;
 
 -- Consulta pública del avance de un folio (sin datos personales)
@@ -396,17 +406,321 @@ create policy capturas_borrar_coordinador on storage.objects for delete to authe
   using (bucket_id = 'capturas' and public.es_coordinador());
 
 -- ---------------------------------------------------------------------
--- 7. Tiempo real (el tablero se actualiza solo cuando llega un ticket)
+-- 7. Comunidad: ideas de mejora y opiniones
+--    Es un foro para los integrantes; estas publicaciones NO son tickets.
 -- ---------------------------------------------------------------------
-do $$
+create table if not exists public.comunidad (
+  id             bigint generated always as identity primary key,
+  tipo           text not null check (tipo in ('sugerencia', 'opinion')),
+  asunto         text not null check (char_length(asunto) between 3 and 120),
+  mensaje        text not null check (char_length(mensaje) between 5 and 2000),
+  autor_nombre   text not null check (char_length(autor_nombre) between 2 and 100),
+  autor_area     text not null default '' check (char_length(autor_area) <= 100),
+  plataforma     text not null default 'Web' check (char_length(plataforma) <= 80),
+  navegador      text not null default '' check (char_length(navegador) <= 200),
+  imagen_path    text,
+  estado         text not null default 'abierta' check (estado in ('abierta', 'en_analisis', 'aceptada', 'implementada', 'cerrada')),
+  fijada         boolean not null default false,
+  vistas         integer not null default 0,
+  creado_en      timestamptz not null default now(),
+  actualizado_en timestamptz not null default now()
+);
+create index if not exists comunidad_creado_idx on public.comunidad (creado_en desc);
+
+create table if not exists public.comunidad_respuestas (
+  id              bigint generated always as identity primary key,
+  publicacion_id  bigint not null references public.comunidad(id) on delete cascade,
+  autor_id        uuid references public.perfiles(id) on delete set null,
+  texto           text not null check (char_length(texto) between 1 and 2000),
+  creado_en       timestamptz not null default now()
+);
+create index if not exists comunidad_resp_idx on public.comunidad_respuestas (publicacion_id, creado_en);
+
+-- Cada respuesta marca actividad en la publicación
+create or replace function public.comunidad_tocar()
+returns trigger language plpgsql security definer set search_path = public as $$
 begin
-  if not exists (select 1 from pg_publication_tables where pubname = 'supabase_realtime' and schemaname = 'public' and tablename = 'tickets') then
-    alter publication supabase_realtime add table public.tickets;
+  update public.comunidad set actualizado_en = now() where id = new.publicacion_id;
+  return new;
+end $$;
+drop trigger if exists comunidad_tocar on public.comunidad_respuestas;
+create trigger comunidad_tocar after insert on public.comunidad_respuestas
+  for each row execute function public.comunidad_tocar();
+
+alter table public.comunidad enable row level security;
+alter table public.comunidad_respuestas enable row level security;
+
+drop policy if exists comunidad_ver on public.comunidad;
+create policy comunidad_ver on public.comunidad for select to authenticated using (public.es_miembro());
+drop policy if exists comunidad_editar on public.comunidad;
+create policy comunidad_editar on public.comunidad for update to authenticated
+  using (public.es_coordinador()) with check (public.es_coordinador());
+drop policy if exists comunidad_borrar on public.comunidad;
+create policy comunidad_borrar on public.comunidad for delete to authenticated using (public.es_coordinador());
+
+drop policy if exists comunidad_resp_ver on public.comunidad_respuestas;
+create policy comunidad_resp_ver on public.comunidad_respuestas for select to authenticated using (public.es_miembro());
+drop policy if exists comunidad_resp_crear on public.comunidad_respuestas;
+create policy comunidad_resp_crear on public.comunidad_respuestas for insert to authenticated
+  with check (public.es_miembro() and autor_id = auth.uid());
+drop policy if exists comunidad_resp_borrar on public.comunidad_respuestas;
+create policy comunidad_resp_borrar on public.comunidad_respuestas for delete to authenticated
+  using (public.es_coordinador() or autor_id = auth.uid());
+
+grant select, update, delete on public.comunidad to authenticated;
+grant select, insert, delete on public.comunidad_respuestas to authenticated;
+
+-- Publicar desde el formulario público (sin inicio de sesión)
+create or replace function public.crear_publicacion_publica(
+  p_tipo text, p_asunto text, p_mensaje text, p_nombre text, p_area text default '',
+  p_plataforma text default 'Web', p_navegador text default '', p_imagen_path text default null
+) returns bigint
+language plpgsql security definer set search_path = public as $$
+declare
+  v_id bigint;
+  v_recientes int;
+begin
+  if p_tipo not in ('sugerencia', 'opinion') then raise exception 'Tipo de publicación no válido'; end if;
+  select count(*) into v_recientes from public.comunidad where creado_en > now() - interval '1 minute';
+  if v_recientes >= 20 then raise exception 'Demasiados envíos en este momento. Intenta de nuevo en un minuto.'; end if;
+  if p_imagen_path is not null and p_imagen_path !~ '^publico/[A-Za-z0-9._-]+$' then raise exception 'Ruta de imagen no válida'; end if;
+  insert into public.comunidad (tipo, asunto, mensaje, autor_nombre, autor_area, plataforma, navegador, imagen_path)
+  values (p_tipo, trim(p_asunto), trim(p_mensaje), trim(p_nombre), left(coalesce(trim(p_area), ''), 100),
+          left(coalesce(nullif(trim(p_plataforma), ''), 'Web'), 80), left(coalesce(p_navegador, ''), 200), p_imagen_path)
+  returning id into v_id;
+  return v_id;
+end $$;
+
+-- Contador de vistas (lo llama la app al abrir una publicación)
+create or replace function public.ver_publicacion(p_id bigint)
+returns void language plpgsql security definer set search_path = public as $$
+begin
+  if not public.es_miembro() then raise exception 'Sin acceso'; end if;
+  update public.comunidad set vistas = vistas + 1 where id = p_id;
+end $$;
+
+revoke all on function public.crear_publicacion_publica(text, text, text, text, text, text, text, text) from public;
+grant execute on function public.crear_publicacion_publica(text, text, text, text, text, text, text, text) to anon, authenticated;
+revoke all on function public.ver_publicacion(bigint) from public, anon;
+grant execute on function public.ver_publicacion(bigint) to authenticated;
+
+-- ---------------------------------------------------------------------
+-- 8. Chat en vivo con un colaborador (lo abre el asistente del formulario)
+--    El público solo entra con el id + token que recibe al iniciar.
+-- ---------------------------------------------------------------------
+create table if not exists public.conversaciones (
+  id             uuid primary key default gen_random_uuid(),
+  token          uuid not null default gen_random_uuid(),
+  estado         text not null default 'esperando' check (estado in ('esperando', 'activa', 'cerrada')),
+  tipo           text not null default 'consulta' check (tipo in ('consulta', 'incidencia')),
+  nombre         text not null check (char_length(nombre) between 2 and 100),
+  area           text not null default '' check (char_length(area) <= 100),
+  plataforma     text not null default 'Web' check (char_length(plataforma) <= 80),
+  asunto         text not null default '' check (char_length(asunto) <= 120),
+  resumen        text not null default '' check (char_length(resumen) <= 4000),
+  ticket_id      bigint references public.tickets(id) on delete set null,
+  atendida_por   uuid references public.perfiles(id) on delete set null,
+  creado_en      timestamptz not null default now(),
+  actualizado_en timestamptz not null default now(),
+  cerrado_en     timestamptz
+);
+create index if not exists conversaciones_estado_idx on public.conversaciones (estado, creado_en desc);
+
+create table if not exists public.conversacion_mensajes (
+  id               bigint generated always as identity primary key,
+  conversacion_id  uuid not null references public.conversaciones(id) on delete cascade,
+  autor            text not null check (autor in ('usuario', 'miembro', 'sistema')),
+  autor_id         uuid references public.perfiles(id) on delete set null,
+  texto            text not null check (char_length(texto) between 1 and 2000),
+  creado_en        timestamptz not null default now()
+);
+create index if not exists conv_mensajes_idx on public.conversacion_mensajes (conversacion_id, id);
+
+-- Cada mensaje actualiza la conversación; el primero de un integrante la toma
+create or replace function public.conversacion_tocar()
+returns trigger language plpgsql security definer set search_path = public as $$
+begin
+  update public.conversaciones
+     set actualizado_en = now(),
+         estado = case when new.autor = 'miembro' and estado = 'esperando' then 'activa' else estado end,
+         atendida_por = case when new.autor = 'miembro' and atendida_por is null then new.autor_id else atendida_por end
+   where id = new.conversacion_id;
+  return new;
+end $$;
+drop trigger if exists conversacion_tocar on public.conversacion_mensajes;
+create trigger conversacion_tocar after insert on public.conversacion_mensajes
+  for each row execute function public.conversacion_tocar();
+
+create or replace function public.conversacion_antes_actualizar()
+returns trigger language plpgsql set search_path = public as $$
+begin
+  new.actualizado_en := now();
+  if new.estado = 'cerrada' and old.estado <> 'cerrada' then new.cerrado_en := now(); end if;
+  if new.estado <> 'cerrada' then new.cerrado_en := null; end if;
+  if new.estado = 'activa' and new.atendida_por is null then new.atendida_por := auth.uid(); end if;
+  return new;
+end $$;
+drop trigger if exists conversacion_antes_actualizar on public.conversaciones;
+create trigger conversacion_antes_actualizar before update on public.conversaciones
+  for each row execute function public.conversacion_antes_actualizar();
+
+alter table public.conversaciones enable row level security;
+alter table public.conversacion_mensajes enable row level security;
+
+drop policy if exists conv_ver on public.conversaciones;
+create policy conv_ver on public.conversaciones for select to authenticated using (public.es_miembro());
+drop policy if exists conv_editar on public.conversaciones;
+create policy conv_editar on public.conversaciones for update to authenticated
+  using (public.es_miembro()) with check (public.es_miembro());
+drop policy if exists conv_borrar on public.conversaciones;
+create policy conv_borrar on public.conversaciones for delete to authenticated using (public.es_coordinador());
+
+drop policy if exists convm_ver on public.conversacion_mensajes;
+create policy convm_ver on public.conversacion_mensajes for select to authenticated using (public.es_miembro());
+drop policy if exists convm_crear on public.conversacion_mensajes;
+create policy convm_crear on public.conversacion_mensajes for insert to authenticated
+  with check (public.es_miembro() and autor in ('miembro', 'sistema') and autor_id = auth.uid());
+
+grant select, update, delete on public.conversaciones to authenticated;
+grant select, insert on public.conversacion_mensajes to authenticated;
+
+create or replace function public.iniciar_conversacion(
+  p_tipo text, p_nombre text, p_area text, p_plataforma text, p_asunto text, p_resumen text,
+  p_mensaje_inicial text default null, p_folio text default null, p_token_ticket uuid default null
+) returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare
+  v_c public.conversaciones;
+  v_ticket bigint;
+  v_recientes int;
+begin
+  select count(*) into v_recientes from public.conversaciones where creado_en > now() - interval '1 minute';
+  if v_recientes >= 10 then raise exception 'Hay muchas solicitudes en este momento. Intenta de nuevo en un minuto.'; end if;
+  if p_folio is not null then
+    select id into v_ticket from public.tickets where folio = upper(trim(p_folio)) and token_publico = p_token_ticket;
+  end if;
+  insert into public.conversaciones (tipo, nombre, area, plataforma, asunto, resumen, ticket_id)
+  values (case when p_tipo = 'incidencia' then 'incidencia' else 'consulta' end, left(trim(p_nombre), 100),
+          left(coalesce(trim(p_area), ''), 100), left(coalesce(nullif(trim(p_plataforma), ''), 'Web'), 80),
+          left(coalesce(trim(p_asunto), ''), 120), left(coalesce(p_resumen, ''), 4000), v_ticket)
+  returning * into v_c;
+  if coalesce(trim(p_mensaje_inicial), '') <> '' then
+    insert into public.conversacion_mensajes (conversacion_id, autor, texto) values (v_c.id, 'usuario', left(trim(p_mensaje_inicial), 2000));
+  end if;
+  return jsonb_build_object('id', v_c.id, 'token', v_c.token);
+end $$;
+
+create or replace function public.enviar_mensaje_conversacion(p_id uuid, p_token uuid, p_texto text)
+returns bigint language plpgsql security definer set search_path = public as $$
+declare
+  v_estado text;
+  v_n int;
+  v_id bigint;
+begin
+  select estado into v_estado from public.conversaciones where id = p_id and token = p_token;
+  if v_estado is null then raise exception 'Conversación no encontrada'; end if;
+  if v_estado = 'cerrada' then raise exception 'La conversación ya fue cerrada'; end if;
+  if char_length(trim(coalesce(p_texto, ''))) = 0 then raise exception 'Escribe un mensaje'; end if;
+  select count(*) into v_n from public.conversacion_mensajes
+   where conversacion_id = p_id and autor = 'usuario' and creado_en > now() - interval '1 minute';
+  if v_n >= 20 then raise exception 'Estás enviando mensajes muy rápido. Espera un momento.'; end if;
+  insert into public.conversacion_mensajes (conversacion_id, autor, texto)
+  values (p_id, 'usuario', left(trim(p_texto), 2000)) returning id into v_id;
+  return v_id;
+end $$;
+
+create or replace function public.leer_conversacion(p_id uuid, p_token uuid, p_desde bigint default 0)
+returns jsonb language plpgsql stable security definer set search_path = public as $$
+declare
+  v_c public.conversaciones;
+  v_atiende text;
+  v_folio text;
+begin
+  select * into v_c from public.conversaciones where id = p_id and token = p_token;
+  if v_c.id is null then raise exception 'Conversación no encontrada'; end if;
+  select split_part(nombre, ' ', 1) into v_atiende from public.perfiles where id = v_c.atendida_por;
+  select folio into v_folio from public.tickets where id = v_c.ticket_id;
+  return jsonb_build_object(
+    'estado', v_c.estado, 'atiende', v_atiende, 'folio', v_folio,
+    'mensajes', coalesce((
+      select jsonb_agg(jsonb_build_object(
+               'id', m.id, 'autor', m.autor, 'texto', m.texto, 'creado_en', m.creado_en,
+               'nombre', case when m.autor = 'miembro' then (select split_part(p.nombre, ' ', 1) from public.perfiles p where p.id = m.autor_id) end)
+             order by m.id)
+        from public.conversacion_mensajes m
+       where m.conversacion_id = p_id and m.id > coalesce(p_desde, 0)), '[]'::jsonb));
+end $$;
+
+create or replace function public.cerrar_conversacion_publica(p_id uuid, p_token uuid)
+returns void language plpgsql security definer set search_path = public as $$
+begin
+  update public.conversaciones set estado = 'cerrada' where id = p_id and token = p_token and estado <> 'cerrada';
+  if found then
+    insert into public.conversacion_mensajes (conversacion_id, autor, texto) values (p_id, 'sistema', 'La persona salió del chat.');
   end if;
 end $$;
 
+create or replace function public.vincular_ticket_conversacion(p_id uuid, p_token uuid, p_folio text, p_token_ticket uuid)
+returns void language plpgsql security definer set search_path = public as $$
+declare v_ticket bigint;
+begin
+  select id into v_ticket from public.tickets where folio = upper(trim(p_folio)) and token_publico = p_token_ticket;
+  if v_ticket is null then raise exception 'Folio no válido'; end if;
+  update public.conversaciones set ticket_id = v_ticket where id = p_id and token = p_token;
+  if found then
+    insert into public.conversacion_mensajes (conversacion_id, autor, texto)
+    values (p_id, 'sistema', 'Se generó el ticket ' || upper(trim(p_folio)) || ' con el resumen del caso.');
+  end if;
+end $$;
+
+-- Nota del asistente en el folio del solicitante; opcionalmente lo marca resuelto
+create or replace function public.nota_ticket_publico(p_folio text, p_token uuid, p_texto text, p_resuelto boolean default false)
+returns void language plpgsql security definer set search_path = public as $$
+declare
+  v_t public.tickets;
+  v_n int;
+begin
+  select * into v_t from public.tickets where folio = upper(trim(p_folio)) and token_publico = p_token;
+  if v_t.id is null then raise exception 'Folio no válido'; end if;
+  select count(*) into v_n from public.ticket_actividad
+   where ticket_id = v_t.id and autor_id is null and tipo = 'comentario' and creado_en > now() - interval '1 minute';
+  if v_n >= 10 then raise exception 'Demasiadas notas en poco tiempo'; end if;
+  if coalesce(trim(p_texto), '') <> '' then
+    insert into public.ticket_actividad (ticket_id, autor_id, tipo, texto) values (v_t.id, null, 'comentario', left(trim(p_texto), 2000));
+  end if;
+  if p_resuelto and v_t.estado in ('nuevo', 'asignado') then
+    update public.tickets set estado = 'resuelto' where id = v_t.id;
+  end if;
+end $$;
+
+revoke all on function public.iniciar_conversacion(text, text, text, text, text, text, text, text, uuid) from public;
+grant execute on function public.iniciar_conversacion(text, text, text, text, text, text, text, text, uuid) to anon, authenticated;
+revoke all on function public.enviar_mensaje_conversacion(uuid, uuid, text) from public;
+grant execute on function public.enviar_mensaje_conversacion(uuid, uuid, text) to anon, authenticated;
+revoke all on function public.leer_conversacion(uuid, uuid, bigint) from public;
+grant execute on function public.leer_conversacion(uuid, uuid, bigint) to anon, authenticated;
+revoke all on function public.cerrar_conversacion_publica(uuid, uuid) from public;
+grant execute on function public.cerrar_conversacion_publica(uuid, uuid) to anon, authenticated;
+revoke all on function public.vincular_ticket_conversacion(uuid, uuid, text, uuid) from public;
+grant execute on function public.vincular_ticket_conversacion(uuid, uuid, text, uuid) to anon, authenticated;
+revoke all on function public.nota_ticket_publico(text, uuid, text, boolean) from public;
+grant execute on function public.nota_ticket_publico(text, uuid, text, boolean) to anon, authenticated;
+
 -- ---------------------------------------------------------------------
--- 8. Primer coordinador
+-- 9. Tiempo real: tablero, chats y comunidad se actualizan solos
+-- ---------------------------------------------------------------------
+do $$
+declare t text;
+begin
+  foreach t in array array['tickets', 'conversaciones', 'conversacion_mensajes', 'comunidad', 'comunidad_respuestas'] loop
+    if not exists (select 1 from pg_publication_tables where pubname = 'supabase_realtime' and schemaname = 'public' and tablename = t) then
+      execute format('alter publication supabase_realtime add table public.%I', t);
+    end if;
+  end loop;
+end $$;
+
+-- ---------------------------------------------------------------------
+-- 10. Primer coordinador
 --    Después de crear tu usuario en Authentication › Users, ejecuta
 --    (cambiando el correo):
 --

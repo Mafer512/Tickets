@@ -15,8 +15,14 @@
     rango: '30',
     rutaBase: '#/tablero',
     actualizado: null,
-    renderPendiente: false
+    renderPendiente: false,
+    convs: [], pubs: [], errAtencion: '',
+    com: { tipo: 'todos', estado: '', q: '', orden: 'actividad' },
+    convsVistas: null, vistasPub: {}
   };
+  var ESPERANDO = function (c) { return c.estado === 'esperando'; };
+  // Tipos que se muestran como ticket: incidencias y consultas, más cualquier otro que aún exista en datos antiguos
+  var tiposTk = function (orden) { return orden.filter(function (k) { return S.TIPOS_TICKET.indexOf(k) >= 0 || st.tickets.some(function (t) { return t.tipo === k; }); }); };
   var ABIERTO = function (t) { return S.ESTADOS[t.estado] && S.ESTADOS[t.estado].abierto; };
   var esCoord = function () { return st.yo && st.yo.rol === 'coordinador'; };
   var nombreDe = function (id) { return id && st.porId[id] ? st.porId[id].nombre : ''; };
@@ -40,34 +46,127 @@
     $('#btn-menu').innerHTML = icono('menu', 20);
     pintarMenuUsuario();
     eventosGlobales();
+    Alarma.preparar();
+    document.addEventListener('visibilitychange', revisarChatsEnEspera);
     API.suscribir(alCambiarDatos);
+    API.anunciarDisponible();
+    // Respaldo del tiempo real: revisa cada 15 s si cambió la lista de chats
+    setInterval(async function () {
+      if (st.errAtencion) return;
+      var cs = await API.conversaciones().catch(function () { return null; });
+      if (!cs) return;
+      var firma = function (l) { return l.map(function (c) { return c.id + c.estado + c.actualizado_en; }).join('|'); };
+      if (firma(cs) !== firma(st.convs)) alCambiarDatos({ tabla: 'conversaciones' });
+    }, 15000);
     window.addEventListener('hashchange', enrutar);
     enrutar();
+    revisarChatsEnEspera();
   }
 
   async function cargarDatos() {
-    var r = await Promise.all([API.perfiles(), API.tickets()]);
+    var r = await Promise.all([
+      API.perfiles(), API.tickets(),
+      API.conversaciones().catch(function (e) { st.errAtencion = e.message; return null; }),
+      API.publicaciones().catch(function (e) { st.errAtencion = e.message; return null; })
+    ]);
     st.perfiles = r[0]; st.tickets = r[1];
+    if (r[2] && r[3]) st.errAtencion = '';
+    if (r[2]) st.convs = r[2];
+    if (r[3]) st.pubs = r[3];
     st.porId = {}; st.perfiles.forEach(function (p) { st.porId[p.id] = p; });
     var yo = st.porId[st.yo.id]; if (yo) st.yo = yo;
     st.actualizado = new Date();
     pintarMenu();
   }
 
-  var tCambio;
+  var tCambio, tablasCambiadas = {};
   function alCambiarDatos(p) {
+    if (p && p.tabla) tablasCambiadas[p.tabla] = true;
     clearTimeout(tCambio);
     tCambio = setTimeout(async function () {
+      var tablas = tablasCambiadas; tablasCambiadas = {};
       var antes = {}; st.tickets.forEach(function (t) { antes[t.id] = true; });
       await cargarDatos().catch(function () {});
       var nuevos = st.tickets.filter(function (t) { return !antes[t.id]; });
       if (nuevos.length && (esCoord() || nuevos.some(function (t) { return t.asignado_a === st.yo.id; }))) {
         S.aviso(nuevos.length === 1 ? 'Nuevo ticket recibido' : nuevos.length + ' tickets nuevos', nuevos[0].folio + ' · ' + nuevos[0].asunto, 'info');
       }
+      revisarChatsEnEspera();
+      var v = $('#vista');
+      // Las vistas de atención se actualizan en sitio para no perder lo que se está escribiendo
+      if (v._refrescar) { v._refrescar(tablas); return; }
       var activo = document.activeElement;
-      if (activo && $('#vista').contains(activo) && /INPUT|TEXTAREA|SELECT/.test(activo.tagName)) { st.renderPendiente = true; return; }
+      if (activo && v.contains(activo) && /INPUT|TEXTAREA|SELECT/.test(activo.tagName)) { st.renderPendiente = true; return; }
       pintarVistaBase(true);
-    }, 400);
+    }, 300);
+  }
+
+  /* =================================================================
+     Alarma de chats en espera: sonido, aviso persistente y título
+     ================================================================= */
+  var Alarma = (function () {
+    var ctx = null, tSon = null, tTit = null, tituloBase = document.title, el = null, silenciados = {};
+    function desbloquear() {
+      try {
+        if (!ctx) { var AC = window.AudioContext || window.webkitAudioContext; if (AC) ctx = new AC(); }
+        if (ctx && ctx.state === 'suspended') ctx.resume();
+      } catch (e) {}
+    }
+    function tono() {
+      if (!ctx || ctx.state !== 'running') return;
+      var t0 = ctx.currentTime;
+      [[880, 0], [1175, .18], [880, .36], [1175, .54]].forEach(function (n) {
+        var o = ctx.createOscillator(), g = ctx.createGain();
+        o.type = 'sine'; o.frequency.value = n[0];
+        g.gain.setValueAtTime(0.0001, t0 + n[1]);
+        g.gain.exponentialRampToValueAtTime(0.22, t0 + n[1] + .02);
+        g.gain.exponentialRampToValueAtTime(0.0001, t0 + n[1] + .16);
+        o.connect(g); g.connect(ctx.destination); o.start(t0 + n[1]); o.stop(t0 + n[1] + .18);
+      });
+    }
+    function detener() {
+      clearInterval(tSon); clearInterval(tTit); tSon = tTit = null;
+      document.title = tituloBase;
+      if (el) { el.remove(); el = null; }
+    }
+    function mostrar(esperando) {
+      var pend = esperando.filter(function (c) { return !silenciados[c.id]; });
+      if (!pend.length) { detener(); return; }
+      var c = pend[0], n = pend.length;
+      if (!el) { el = document.createElement('div'); el.className = 'alarma-chat'; el.setAttribute('role', 'alert'); document.body.appendChild(el); }
+      el.innerHTML = '<span class="alarma-ic">' + icono('chat', 22) + '</span>' +
+        '<div class="alarma-txt"><b>' + (n === 1 ? 'Alguien pide hablar con un colaborador' : n + ' personas esperan a un colaborador') + '</b>' +
+        '<p>' + esc(c.nombre) + (c.asunto ? ' · ' + esc(c.asunto) : '') + '</p><small>Esperando desde ' + esc(S.relativo(c.creado_en)) + '</small></div>' +
+        '<div class="alarma-acc"><button type="button" class="btn btn-primario btn-sm" data-atender="' + esc(c.id) + '">' + icono('chat', 16) + 'Atender</button>' +
+        '<button type="button" class="btn btn-terciario btn-sm" data-silenciar>Más tarde</button></div>';
+      el.querySelector('[data-atender]').onclick = function () { location.hash = '#/chats/' + c.id; };
+      el.querySelector('[data-silenciar]').onclick = function () { pend.forEach(function (x) { silenciados[x.id] = true; }); detener(); };
+      if (!tSon) { tono(); tSon = setInterval(tono, 6000); }
+      if (!tTit) { var on = false; tTit = setInterval(function () { on = !on; document.title = on ? '(' + n + ') Chat en espera' : tituloBase; }, 1000); }
+      if (document.hidden && window.Notification && Notification.permission === 'granted' && !silenciados['n-' + c.id]) {
+        silenciados['n-' + c.id] = true;
+        try { var nt = new Notification('Chat en espera', { body: c.nombre + (c.asunto ? ': ' + c.asunto : ''), tag: 'chat-' + c.id }); nt.onclick = function () { window.focus(); location.hash = '#/chats/' + c.id; nt.close(); }; } catch (e) {}
+      }
+    }
+    var conocidos = null;
+    return {
+      preparar: function () {
+        ['pointerdown', 'keydown'].forEach(function (ev) { document.addEventListener(ev, desbloquear, { passive: true }); });
+      },
+      // En la vista de chats no se muestra el aviso (la lista ya resalta las esperas), pero sí suena cada llegada nueva
+      actualizar: function (esperando, enChats) {
+        var hayNuevo = conocidos !== null && esperando.some(function (c) { return !conocidos[c.id]; });
+        conocidos = {}; esperando.forEach(function (c) { conocidos[c.id] = true; });
+        if (enChats) { detener(); if (hayNuevo) tono(); return; }
+        if (hayNuevo) { clearInterval(tSon); tSon = null; }
+        mostrar(esperando);
+      }
+    };
+  })();
+
+  function revisarChatsEnEspera() {
+    var esp = st.convs.filter(ESPERANDO).sort(function (a, b) { return a.creado_en > b.creado_en ? 1 : -1; });
+    Alarma.actualizar(esp, /^#\/chats/.test(st.rutaBase) && !document.hidden);
   }
 
   /* =================================================================
@@ -77,8 +176,10 @@
     var abiertos = st.tickets.filter(ABIERTO).length;
     var mios = st.tickets.filter(function (t) { return ABIERTO(t) && t.asignado_a === st.yo.id; }).length;
     var sinAsig = st.tickets.filter(function (t) { return ABIERTO(t) && !t.asignado_a; }).length;
-    var it = function (ruta, ic, txt, cuenta) {
-      return '<a href="' + ruta + '" data-ruta="' + ruta + '">' + icono(ic, 20) + '<span>' + txt + '</span>' + (cuenta ? '<span class="cuenta">' + cuenta + '</span>' : '') + '</a>';
+    var it = function (ruta, ic, txt, cuenta, alerta) {
+      var n = cuenta || alerta;
+      return '<a href="' + ruta + '" data-ruta="' + ruta + '">' + icono(ic, 20) + '<span>' + txt + '</span>' +
+        (n ? '<span class="cuenta' + (alerta ? ' alerta' : '') + '"' + (alerta ? ' title="' + alerta + ' en espera"' : '') + '>' + n + '</span>' : '') + '</a>';
     };
     $('#menu').innerHTML =
       '<div class="grupo">Gestión</div>' +
@@ -86,6 +187,9 @@
       it('#/tickets', 'tabla', 'Todos los tickets') +
       it('#/mis-tickets', 'checklist', 'Mis asignados', mios) +
       (esCoord() ? it('#/sin-asignar', 'asignar', 'Sin asignar', sinAsig) : '') +
+      '<div class="grupo">Atención</div>' +
+      it('#/chats', 'chat', 'Chats en vivo', null, st.convs.filter(ESPERANDO).length, true) +
+      it('#/comunidad', 'opinion', 'Comunidad', st.pubs.filter(function (p) { return p.estado === 'abierta'; }).length) +
       '<div class="grupo">Análisis</div>' +
       it('#/estadisticas', 'indicadores', 'Estadísticas') +
       it('#/mi-desempeno', 'tendencia', 'Mi desempeño') +
@@ -124,6 +228,7 @@
     cerrarModales();
     st.rutaBase = h;
     pintarVistaBase();
+    revisarChatsEnEspera();
   }
 
   function pintarVistaBase(conservarScroll) {
@@ -132,7 +237,11 @@
     var v = $('#vista');
     st.renderPendiente = false;
     marcarMenu();
+    if (v._salir) v._salir();
+    v._refrescar = null; v._salir = null;
     switch (p[0]) {
+      case 'chats': vistaChats(v, p[1] ? decodeURIComponent(p[1]) : null); break;
+      case 'comunidad': p[1] ? vistaPublicacion(v, +p[1]) : vistaComunidad(v); break;
       case 'tickets': vistaLista(v, {}); break;
       case 'mis-tickets': vistaLista(v, { asignado: st.yo.id, titulo: 'Mis asignados', sub: 'Tickets que tienes a tu cargo.' }); break;
       case 'sin-asignar': vistaLista(v, { asignado: '__sin', titulo: 'Sin asignar', sub: 'Tickets abiertos que esperan responsable.' }); break;
@@ -208,7 +317,7 @@
     var f = st.filtros;
     var base = aplicaFiltros(st.tickets, f, true);
     var cuenta = { todos: base.length, sin_asignar: base.filter(function (t) { return !t.asignado_a && ABIERTO(t); }).length };
-    S.ORDEN_TIPOS.forEach(function (k) { cuenta[k] = base.filter(function (t) { return t.tipo === k; }).length; });
+    tiposTk(S.ORDEN_TIPOS).forEach(function (k) { cuenta[k] = base.filter(function (t) { return t.tipo === k; }).length; });
     var pest = function (k, nombre, ic, color) {
       return '<button class="pestana' + (f.tipo === k ? ' activa' : '') + '" data-tipo="' + k + '" style="--c:' + color + '" aria-pressed="' + (f.tipo === k) + '">' +
         '<span class="cuadro">' + icono(ic, 22) + '</span><span><span class="num">' + S.num(cuenta[k]) + '</span><span class="nom">' + nombre + '</span></span></button>';
@@ -218,7 +327,7 @@
         '<button class="btn btn-secundario btn-sm" data-acc="recargar">' + icono('actualizar', 16) + 'Actualizar</button></div>' +
       '<div class="pestanas" role="tablist">' +
         pest('todos', 'Todos', 'bitacora', 'var(--n600)') +
-        S.ORDEN_TIPOS.map(function (k) { var T = S.TIPOS[k]; return pest(k, T.plural, T.icono, T.color); }).join('') +
+        tiposTk(S.ORDEN_TIPOS).map(function (k) { var T = S.TIPOS[k]; return pest(k, T.plural, T.icono, T.color); }).join('') +
         pest('sin_asignar', 'Sin asignar', 'asignar', 'var(--crit-c)') +
       '</div>' +
       barraFiltros(f, { der: '<select class="select" data-filtro="orden" aria-label="Ordenar">' +
@@ -305,7 +414,7 @@
       '<section class="card">' +
       '<div class="card-body" style="border-bottom:1px solid var(--border)">' +
         '<div class="barra-filtros" style="margin-bottom:10px"><select class="select" data-filtro="tipo" aria-label="Categoría"><option value="todos">Todas las categorías</option>' +
-          S.ORDEN_TIPOS.map(function (k) { return '<option value="' + k + '"' + (f.tipo === k ? ' selected' : '') + '>' + S.TIPOS[k].plural + '</option>'; }).join('') + '</select></div>' +
+          tiposTk(S.ORDEN_TIPOS).map(function (k) { return '<option value="' + k + '"' + (f.tipo === k ? ' selected' : '') + '>' + S.TIPOS[k].plural + '</option>'; }).join('') + '</select></div>' +
         barraFiltros(f, { sinAsignado: !!fijo.asignado, der: '<button class="btn btn-secundario btn-sm" data-acc="csv">' + icono('descargar', 16) + 'Exportar CSV</button>' }) +
       '</div><div id="tabla"></div></section>';
 
@@ -526,8 +635,8 @@
     var m = modal(
       '<div class="modal-head"><h3>' + icono('nuevo', 20) + ' Nuevo ticket</h3><button class="btn btn-terciario btn-icono btn-sm" data-cerrar aria-label="Cerrar">' + icono('cerrar', 20) + '</button></div>' +
       '<form id="f-nuevo" novalidate><div class="modal-body">' +
-        '<div class="campo"><span class="lbl">Categoría</span><div class="opciones">' + S.ORDEN_TIPOS.map(function (k, i) {
-          return '<label class="opcion"><input type="radio" name="tipo" value="' + k + '"' + (i === 3 ? ' checked' : '') + '><span>' + icono(S.TIPOS[k].icono, 22) + S.TIPOS[k].nombre + '</span></label>'; }).join('') + '</div></div>' +
+        '<div class="campo"><span class="lbl">Categoría</span><div class="opciones">' + S.TIPOS_TICKET.map(function (k, i) {
+          return '<label class="opcion"><input type="radio" name="tipo" value="' + k + '"' + (i === 0 ? ' checked' : '') + '><span>' + icono(S.TIPOS[k].icono, 22) + S.TIPOS[k].nombre + '</span></label>'; }).join('') + '</div></div>' +
         '<div class="campo"><span class="lbl">Prioridad</span><div class="segmentos">' + S.ORDEN_PRIORIDADES.map(function (k) {
           return '<label><input type="radio" name="prioridad" value="' + k + '"' + (k === 'media' ? ' checked' : '') + '><span>' + icono(S.PRIORIDADES[k].icono, 16) + S.PRIORIDADES[k].nombre + '</span></label>'; }).join('') + '</div></div>' +
         '<div class="fila"><div class="campo"><label for="n-nombre">Solicitante <span class="req">*</span></label><input class="input" id="n-nombre" maxlength="100" value="' + esc(st.yo.nombre) + '"></div>' +
@@ -695,7 +804,7 @@
     G.lineas($('#g-tend', v), serie, { titulo: 'Recibidos y resueltos' });
     $('#t-tend', v).innerHTML = G.tablaDatos(['Periodo', 'Recibidos', 'Resueltos'], serie.titulos.map(function (e, i) { return [e, serie.series[0].valores[i], serie.series[1].valores[i]]; }));
 
-    var porTipo = S.ORDEN_TIPOS_GRAF.map(function (k) { return { etiqueta: S.TIPOS[k].plural, valor: enR.filter(function (t) { return t.tipo === k; }).length, color: S.TIPOS[k].color }; });
+    var porTipo = tiposTk(S.ORDEN_TIPOS_GRAF).map(function (k) { return { etiqueta: S.TIPOS[k].plural, valor: enR.filter(function (t) { return t.tipo === k; }).length, color: S.TIPOS[k].color }; });
     G.barrasH($('#g-tipo', v), porTipo, { titulo: 'Por categoría' });
     $('#t-tipo', v).innerHTML = G.tablaDatos(['Categoría', 'Tickets', '%'], porTipo.map(function (d) { return [d.etiqueta, d.valor, S.pct(d.valor, enR.length) + ' %']; }));
 
@@ -768,7 +877,7 @@
     enlazarAlternar(v);
 
     var colRes = 'var(--ok-c)', colAsig = 'var(--info-c)';
-    var filas = S.ORDEN_TIPOS_GRAF.map(function (k) {
+    var filas = tiposTk(S.ORDEN_TIPOS_GRAF).map(function (k) {
       return { etiqueta: S.TIPOS[k].plural, segmentos: [
         { nombre: 'Resueltos', valor: m.resEnR.filter(function (t) { return t.tipo === k; }).length, color: colRes },
         { nombre: 'Pendientes', valor: m.pend.filter(function (t) { return t.tipo === k; }).length, color: colAsig }] };
@@ -926,6 +1035,330 @@
     });
   }
 
+  function avisoAtencion() {
+    return st.errAtencion ? '<div class="alerta aviso" style="box-shadow:none;margin-bottom:16px">' + icono('advertencia', 20) + '<div><b>Falta actualizar la base de datos</b><p>' + esc(st.errAtencion) + '</p></div></div>' : '';
+  }
+  function normalizar(x) { return String(x || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, ''); }
+  function primerNombre(id) { return (nombreDe(id) || '').split(' ')[0]; }
+
+  /* =================================================================
+     Vista: Chats en vivo
+     ================================================================= */
+  function vistaChats(v, idSel) {
+    var sel = idSel ? st.convs.filter(function (c) { return c.id === idSel; })[0] : null;
+    var notif = window.Notification && Notification.permission === 'default';
+    v.innerHTML = '<div class="cab-pagina"><div><h1>Chats en vivo</h1><p>Personas que pidieron hablar con un colaborador desde el asistente. Mientras esperan, ven el mensaje «se resolverá a la brevedad».</p></div>' +
+      (notif ? '<button class="btn btn-secundario btn-sm" id="ch-notif">' + icono('avisos', 16) + 'Avisarme aunque esté en otra pestaña</button>' : '') + '</div>' +
+      avisoAtencion() +
+      '<div class="chats' + (sel ? ' con-sel' : '') + '"><aside class="card ch-lista" id="ch-lista" aria-label="Conversaciones"></aside>' +
+      '<section class="card ch-panel" id="ch-panel"></section></div>';
+    var bn = $('#ch-notif', v);
+    if (bn) bn.addEventListener('click', function () { Notification.requestPermission().then(function () { bn.remove(); }); });
+
+    function pintarLista() {
+      var grupos = [
+        ['esperando', 'En espera', st.convs.filter(ESPERANDO).sort(function (a, b) { return a.creado_en > b.creado_en ? 1 : -1; })],
+        ['activa', 'En curso', st.convs.filter(function (c) { return c.estado === 'activa'; })],
+        ['cerrada', 'Cerradas', st.convs.filter(function (c) { return c.estado === 'cerrada'; }).slice(0, 30)]
+      ];
+      $('#ch-lista', v).innerHTML = grupos.map(function (g) {
+        return '<div class="ch-grupo"><div class="etiqueta">' + g[1] + ' <span class="cuenta-num">' + g[2].length + '</span></div>' +
+          (g[2].length ? g[2].map(function (c) {
+            var E = S.ESTADOS_CHAT[c.estado];
+            return '<a class="ch-it' + (sel && sel.id === c.id ? ' activo' : '') + (c.estado === 'esperando' ? ' espera' : '') + '" href="#/chats/' + encodeURIComponent(c.id) + '">' +
+              S.avatar(c.nombre) + '<span class="txt"><b>' + esc(c.nombre) + '</b><small>' + esc(c.asunto || 'Sin asunto') + '</small>' +
+              '<small class="ch-meta"><i class="punto" style="background:' + E.color + '"></i>' + (c.estado === 'esperando' ? 'Espera ' + S.relativo(c.creado_en) : c.estado === 'activa' ? 'Con ' + esc(primerNombre(c.atendida_por) || '…') : S.relativo(c.cerrado_en || c.actualizado_en)) +
+              ' · ' + S.TIPOS[c.tipo].nombre + '</small></span></a>';
+          }).join('') : '<p class="nota" style="padding:4px 12px 10px;margin:0">' + (g[0] === 'esperando' ? 'Nadie está esperando.' : 'Sin conversaciones.') + '</p>');
+      }).join('') + '</div>';
+    }
+
+    var ultimoId = 0, tPoll = null, mensajes = [];
+    function pintarCab() {
+      var c = sel, E = S.ESTADOS_CHAT[c.estado], tk = c.ticket_id ? st.tickets.filter(function (t) { return t.id === c.ticket_id; })[0] : null;
+      $('#ch-cab', v).innerHTML =
+        '<a class="btn btn-terciario btn-icono btn-sm ch-volver" href="#/chats" aria-label="Volver a la lista">' + icono('regresar', 20) + '</a>' +
+        S.avatar(c.nombre, 'lg') + '<div class="quien"><b>' + esc(c.nombre) + '</b><small>' + [c.area, c.plataforma].filter(Boolean).map(esc).join(' · ') + '</small></div>' +
+        '<span class="chip"><i class="punto" style="background:' + E.color + '"></i>' + E.nombre + (c.estado === 'activa' && c.atendida_por ? ' · ' + esc(primerNombre(c.atendida_por)) : '') + '</span>' +
+        '<div class="ch-acc">' +
+          (c.estado === 'esperando' ? '<button class="btn btn-primario btn-sm" data-ch="tomar">' + icono('asignar', 16) + 'Tomar</button>' : '') +
+          (tk ? '<a class="btn btn-secundario btn-sm" href="#/ticket/' + tk.id + '">' + icono('bitacora', 16) + tk.folio + '</a>' :
+            '<button class="btn btn-secundario btn-sm" data-ch="ticket">' + icono('nuevo', 16) + 'Crear ticket</button>') +
+          (c.estado !== 'cerrada' ? '<button class="btn btn-terciario btn-sm" data-ch="cerrar">' + icono('cancelado', 16) + 'Cerrar chat</button>' : '') +
+        '</div>';
+      var f = $('#ch-form', v), ta = $('#ch-txt', v);
+      ta.disabled = c.estado === 'cerrada';
+      ta.placeholder = c.estado === 'cerrada' ? 'La conversación está cerrada.' : 'Escribe tu respuesta… (Enter envía, Mayús+Enter salto de línea)';
+      $('button', f).disabled = c.estado === 'cerrada';
+    }
+    function burbuja(m) {
+      if (m.autor === 'sistema') return '<div class="ch-msg sistema"><span>' + esc(m.texto) + '</span></div>';
+      var mio = m.autor === 'miembro' && m.autor_id === st.yo.id, quien = m.autor === 'usuario' ? sel.nombre : (nombreDe(m.autor_id) || 'Colaborador');
+      return '<div class="ch-msg ' + (m.autor === 'usuario' ? 'usuario' : 'miembro') + (mio ? ' mio' : '') + '">' + (mio ? '' : S.avatar(quien)) +
+        '<div><div class="ch-burb">' + esc(m.texto) + '</div><small>' + (mio ? 'Tú' : esc(quien.split(' ')[0])) + ' · ' + horaCorta(new Date(m.creado_en)) + '</small></div></div>';
+    }
+    async function cargarMensajes() {
+      if (!sel) return;
+      try {
+        var ms = await API.mensajes(sel.id);
+        var nuevos = ms.filter(function (m) { return m.id > ultimoId; });
+        if (!nuevos.length) return;
+        var cont = $('#ch-msgs', v); if (!cont) return;
+        var abajo = cont.scrollHeight - cont.scrollTop - cont.clientHeight < 80 || ultimoId === 0;
+        if (ultimoId === 0) cont.innerHTML = '';
+        cont.insertAdjacentHTML('beforeend', nuevos.map(burbuja).join(''));
+        mensajes = ms; ultimoId = ms[ms.length - 1].id;
+        if (abajo) cont.scrollTop = cont.scrollHeight;
+      } catch (e) { S.aviso('No se pudieron cargar los mensajes', e.message, 'critico'); }
+    }
+    function pintarPanel() {
+      var p = $('#ch-panel', v);
+      if (!sel) {
+        p.innerHTML = '<div class="vacio-estado" style="height:100%">' + icono('chat', 36) + '<b>Selecciona una conversación</b><span>Las que están en espera aparecen primero. Al escribir el primer mensaje la tomas a tu cargo.</span></div>';
+        return;
+      }
+      p.innerHTML = '<header class="ch-cab" id="ch-cab"></header>' +
+        (sel.resumen ? '<details class="ch-resumen"' + (sel.estado === 'esperando' ? ' open' : '') + '><summary>' + icono('bitacora', 16) + 'Resumen que preparó el asistente</summary><pre>' + esc(sel.resumen) + '</pre></details>' : '') +
+        '<div class="ch-msgs" id="ch-msgs" role="log" aria-live="polite"><div class="cargando" style="padding:16px">' + icono('actualizar', 18, 'spin') + '</div></div>' +
+        '<form class="ch-form" id="ch-form"><label class="sr" for="ch-txt">Mensaje</label><textarea class="textarea" id="ch-txt" rows="2" maxlength="2000"></textarea>' +
+        '<button class="btn btn-primario" type="submit" aria-label="Enviar">' + icono('enviar', 18) + '<span>Enviar</span></button></form>';
+      pintarCab();
+      var ta = $('#ch-txt', v);
+      ta.addEventListener('keydown', function (e) { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); $('#ch-form', v).requestSubmit(); } });
+      $('#ch-form', v).addEventListener('submit', async function (e) {
+        e.preventDefault();
+        var txt = ta.value.trim(); if (!txt) return;
+        var b = $('button', this); b.disabled = true;
+        try {
+          await API.enviarMensaje(sel.id, txt);
+          ta.value = '';
+          await refrescarConv(); await cargarMensajes();
+        } catch (ex) { S.aviso('No se pudo enviar', ex.message, 'critico'); }
+        b.disabled = sel.estado === 'cerrada'; ta.focus();
+      });
+      p.addEventListener('click', async function (e) {
+        var b = e.target.closest('[data-ch]'); if (!b) return;
+        var acc = b.dataset.ch;
+        if (acc === 'ticket') return modalTicketDesdeChat(sel, mensajes, async function () { await refrescarConv(); await cargarMensajes(); });
+        if (acc === 'cerrar' && !confirm('¿Cerrar la conversación con ' + sel.nombre + '? Verá que el chat terminó.')) return;
+        b.disabled = true;
+        try {
+          if (acc === 'tomar') {
+            await API.actualizarConversacion(sel.id, { estado: 'activa', atendida_por: st.yo.id });
+          } else if (acc === 'cerrar') {
+            await API.enviarMensaje(sel.id, 'El colaborador cerró la conversación.', 'sistema');
+            await API.actualizarConversacion(sel.id, { estado: 'cerrada' });
+          }
+          await refrescarConv(); await cargarMensajes();
+        } catch (ex) { S.aviso('No se pudo completar', ex.message, 'critico'); b.disabled = false; }
+      });
+      cargarMensajes().then(function () { if (sel.estado !== 'cerrada') ta.focus(); });
+    }
+    async function refrescarConv() {
+      var cs = await API.conversaciones().catch(function () { return null; });
+      if (cs) st.convs = cs;
+      if (sel) sel = st.convs.filter(function (c) { return c.id === sel.id; })[0] || sel;
+      pintarMenu(); pintarLista(); if (sel) pintarCab();
+      revisarChatsEnEspera();
+    }
+
+    pintarLista();
+    pintarPanel();
+    if (idSel && !sel) S.aviso('Conversación no encontrada', 'Puede que se haya eliminado.', 'aviso');
+    // Respaldo por si se pierde el canal en tiempo real
+    if (sel) tPoll = setInterval(function () { if (!document.hidden) { cargarMensajes(); } }, 5000);
+    v._refrescar = function (tablas) {
+      if (sel) sel = st.convs.filter(function (c) { return c.id === sel.id; })[0] || sel;
+      pintarLista(); if (sel) { pintarCab(); if (!tablas || tablas.conversacion_mensajes || tablas.conversaciones || API.modo === 'demo') cargarMensajes(); }
+    };
+    v._salir = function () { clearInterval(tPoll); };
+  }
+
+  function modalTicketDesdeChat(c, mensajes, alTerminar) {
+    var charla = mensajes.filter(function (m) { return m.autor !== 'sistema'; }).map(function (m) {
+      return (m.autor === 'usuario' ? c.nombre.split(' ')[0] : (primerNombre(m.autor_id) || 'Colaborador')) + ': ' + m.texto;
+    }).join('\n');
+    var cuerpo = (c.resumen ? c.resumen + '\n\n' : '') + (charla ? '— Conversación —\n' + charla : '');
+    if (cuerpo.length < 5) cuerpo = 'Caso atendido por chat en vivo.';
+    var m = modal('<div class="modal-head"><h3>' + icono('nuevo', 20) + ' Ticket desde el chat</h3><button class="btn btn-terciario btn-icono btn-sm" data-cerrar aria-label="Cerrar">' + icono('cerrar', 20) + '</button></div>' +
+      '<form id="f-chtk"><div class="modal-body">' +
+        '<div class="fila"><div class="campo"><label for="ct-tipo">Categoría</label><select class="select" id="ct-tipo">' + S.TIPOS_TICKET.map(function (k) { return '<option value="' + k + '"' + (c.tipo === k ? ' selected' : '') + '>' + S.TIPOS[k].nombre + '</option>'; }).join('') + '</select></div>' +
+        '<div class="campo"><label for="ct-pri">Prioridad</label><select class="select" id="ct-pri">' + S.ORDEN_PRIORIDADES.map(function (k) { return '<option value="' + k + '"' + (k === 'media' ? ' selected' : '') + '>' + S.PRIORIDADES[k].nombre + '</option>'; }).join('') + '</select></div></div>' +
+        '<div class="campo"><label for="ct-asunto">Asunto</label><input class="input" id="ct-asunto" maxlength="120" value="' + esc(c.asunto || 'Atención por chat · ' + c.nombre) + '" required autofocus></div>' +
+        '<div class="campo"><label for="ct-msg">Detalle</label><textarea class="textarea" id="ct-msg" maxlength="2000" style="min-height:180px">' + esc(cuerpo.slice(0, 2000)) + '</textarea></div>' +
+        '<label class="check"><input type="checkbox" id="ct-mio" checked> Asignármelo</label>' +
+      '</div><div class="modal-foot"><button type="button" class="btn btn-terciario" data-cerrar>Cancelar</button><button class="btn btn-primario" type="submit">' + icono('guardar', 18) + 'Crear ticket</button></div></form>', { ancho: 600 });
+    $('#f-chtk', m).addEventListener('submit', async function (e) {
+      e.preventDefault();
+      var b = $('button[type=submit]', m); b.disabled = true;
+      try {
+        var asunto = $('#ct-asunto', m).value.trim(), msg = $('#ct-msg', m).value.trim();
+        if (asunto.length < 3 || msg.length < 5) throw new Error('Escribe un asunto (mín. 3) y un detalle (mín. 5 caracteres).');
+        var d = { tipo: $('#ct-tipo', m).value, prioridad: $('#ct-pri', m).value, asunto: asunto, mensaje: msg,
+          solicitante_nombre: c.nombre, solicitante_area: c.area || '', plataforma: c.plataforma || 'Otra', navegador: '', pagina_origen: 'Chat en vivo' };
+        if ($('#ct-mio', m).checked) d.asignado_a = st.yo.id;
+        var t = await API.crearTicketInterno(d, null);
+        st.tickets.unshift(t);
+        await API.actualizarConversacion(c.id, { ticket_id: t.id });
+        await API.enviarMensaje(c.id, 'Se generó el ticket ' + t.folio + ' para dar seguimiento a tu caso.', 'sistema');
+        m.cerrar(); S.aviso('Ticket creado', t.folio + ' · ' + t.asunto);
+        if (alTerminar) alTerminar(t);
+      } catch (ex) { S.aviso('No se pudo crear el ticket', ex.message, 'critico'); b.disabled = false; }
+    });
+  }
+
+  /* =================================================================
+     Vista: Comunidad (foro de ideas y opiniones)
+     ================================================================= */
+  function participantes(p) {
+    var ids = [];
+    (p.respuestas || []).forEach(function (r) { if (r.autor_id && ids.indexOf(r.autor_id) < 0) ids.push(r.autor_id); });
+    return ids;
+  }
+  function ultimaActividad(p) {
+    return (p.respuestas || []).reduce(function (m, r) { return r.creado_en > m ? r.creado_en : m; }, p.creado_en);
+  }
+  function iconoPub(p) {
+    var E = S.ESTADOS_COMUNIDAD[p.estado] || S.ESTADOS_COMUNIDAD.abierta;
+    return '<span class="foro-ic" style="--c:' + E.color + '" title="' + esc(E.nombre) + '">' + icono(p.fijada ? 'fijar' : E.icono, 18) + '</span>';
+  }
+
+  function vistaComunidad(v) {
+    var f = st.com;
+    var cuenta = { todos: st.pubs.length };
+    S.TIPOS_COMUNIDAD.forEach(function (k) { cuenta[k] = st.pubs.filter(function (p) { return p.tipo === k; }).length; });
+    var o = function (val, t, sel) { return '<option value="' + val + '"' + (sel === val ? ' selected' : '') + '>' + t + '</option>'; };
+    v.innerHTML = '<div class="cab-pagina"><div><h1>Comunidad</h1><p>Ideas de mejora y opiniones que llegan desde el formulario público. Coméntalas con el equipo: no son tickets.</p></div></div>' +
+      avisoAtencion() +
+      '<section class="card">' +
+        '<div class="foro-barra">' +
+          '<div class="seg-tabs" role="tablist">' +
+            [['todos', 'Todas'], ['sugerencia', 'Ideas de mejora'], ['opinion', 'Opiniones']].map(function (x) {
+              return '<button type="button" role="tab" data-com-tipo="' + x[0] + '" aria-selected="' + (f.tipo === x[0]) + '" class="' + (f.tipo === x[0] ? 'activo' : '') + '">' + x[1] + ' <span>' + cuenta[x[0]] + '</span></button>';
+            }).join('') + '</div>' +
+          '<div class="barra-filtros" style="margin:0;flex:1">' +
+            '<div class="input-icono">' + icono('buscar', 18) + '<input class="input" data-com="q" type="search" placeholder="Buscar en la comunidad…" value="' + esc(f.q) + '" aria-label="Buscar publicaciones"></div>' +
+            '<select class="select" data-com="estado" aria-label="Estado">' + o('', 'Todos los estados', f.estado) + S.ORDEN_ESTADOS_COMUNIDAD.map(function (k) { return o(k, S.ESTADOS_COMUNIDAD[k].nombre, f.estado); }).join('') + '</select>' +
+            '<select class="select" data-com="orden" aria-label="Ordenar">' + o('actividad', 'Actividad reciente', f.orden) + o('recientes', 'Más recientes', f.orden) + o('respuestas', 'Más comentadas', f.orden) + o('vistas', 'Más vistas', f.orden) + '</select>' +
+          '</div>' +
+        '</div>' +
+        '<div id="foro"></div>' +
+      '</section>';
+    $$('[data-com-tipo]', v).forEach(function (b) { b.addEventListener('click', function () { f.tipo = b.dataset.comTipo; vistaComunidad(v); }); });
+    $$('[data-com]', v).forEach(function (el) {
+      var t;
+      el.addEventListener(el.tagName === 'INPUT' ? 'input' : 'change', function () { f[el.dataset.com] = el.value; clearTimeout(t); t = setTimeout(pintarForo, 150); });
+    });
+    function pintarForo() {
+      var q = normalizar(f.q).trim();
+      var lista = st.pubs.filter(function (p) {
+        if (f.tipo !== 'todos' && p.tipo !== f.tipo) return false;
+        if (f.estado && p.estado !== f.estado) return false;
+        if (q) { var txt = [p.asunto, p.mensaje, p.autor_nombre, p.autor_area, p.plataforma].join(' '); txt = normalizar(txt); if (txt.indexOf(q) < 0) return false; }
+        return true;
+      });
+      var clave = { actividad: ultimaActividad, recientes: function (p) { return p.creado_en; }, respuestas: function (p) { return (p.respuestas || []).length; }, vistas: function (p) { return p.vistas || 0; } }[f.orden] || ultimaActividad;
+      lista.sort(function (a, b) { return (b.fijada - a.fijada) || (clave(b) > clave(a) ? 1 : clave(b) < clave(a) ? -1 : 0); });
+      var cont = $('#foro', v);
+      if (!lista.length) { cont.innerHTML = '<div class="vacio-estado">' + icono('opinion', 32) + '<b>' + (st.pubs.length ? 'Sin publicaciones con estos filtros' : 'Aún no hay publicaciones') + '</b><span>Las ideas y opiniones del formulario público aparecerán aquí.</span></div>'; return; }
+      cont.innerHTML = '<div class="tabla-wrap"><table class="tabla foro"><thead><tr><th class="c-ic"><span class="sr">Estado</span></th><th>Tema</th><th class="c-cat">Categoría</th><th class="num">Respuestas</th><th class="num c-vis">Vistas</th><th class="c-usr">Participantes</th><th class="c-fecha">Actividad</th></tr></thead><tbody>' +
+        lista.map(function (p) {
+          var T = S.TIPOS[p.tipo], parts = participantes(p), n = (p.respuestas || []).length;
+          return '<tr data-pub="' + p.id + '" tabindex="0"' + (p.fijada ? ' class="fijada"' : '') + '>' +
+            '<td class="c-ic">' + iconoPub(p) + '</td>' +
+            '<td><div class="foro-tema"><b>' + esc(p.asunto) + '</b>' + (p.imagen_path ? ' <span class="clip" title="Incluye imagen">' + icono('imagen', 14) + '</span>' : '') +
+              '<div class="foro-etq">' + S.chipEstadoCom(p.estado) + '<span class="foro-tag">' + esc(p.plataforma) + '</span><span class="nota">por ' + esc(p.autor_nombre) + (p.autor_area ? ' · ' + esc(p.autor_area) : '') + '</span></div></div></td>' +
+            '<td class="c-cat"><span class="foro-cat" style="--c:' + T.color + '">' + icono(T.icono, 14) + T.nombre + '</span></td>' +
+            '<td class="num"><b>' + n + '</b></td>' +
+            '<td class="num c-vis">' + S.num(p.vistas || 0) + '</td>' +
+            '<td class="c-usr"><span class="pila-av">' + (parts.length ? parts.slice(0, 4).map(function (id) { return S.avatar(nombreDe(id) || '?'); }).join('') + (parts.length > 4 ? '<span class="avatar vacio">+' + (parts.length - 4) + '</span>' : '') : '<span class="nota">—</span>') + '</span></td>' +
+            '<td class="c-fecha" title="' + esc(S.fechaHora(ultimaActividad(p))) + '">' + S.relativo(ultimaActividad(p)) + '</td></tr>';
+        }).join('') + '</tbody></table></div>' +
+        '<div class="nota" style="padding:12px 20px">' + S.num(lista.length) + ' de ' + S.num(st.pubs.length) + ' publicaciones</div>';
+    }
+    pintarForo();
+    v._refrescar = function () { pintarMenu(); pintarForo(); };
+  }
+
+  async function vistaPublicacion(v, id) {
+    var p = st.pubs.filter(function (x) { return x.id === id; })[0];
+    if (!p) { v.innerHTML = '<div class="card vacio-estado">' + icono('opinion', 32) + '<b>Publicación no encontrada</b><a href="#/comunidad">Volver a la comunidad</a></div>'; return; }
+    if (!st.vistasPub[id]) { st.vistasPub[id] = true; API.verPublicacion(id).catch(function () {}); }
+    var T = S.TIPOS[p.tipo];
+    v.innerHTML = '<div class="cab-pagina"><div style="display:flex;align-items:center;gap:14px"><a class="btn btn-terciario btn-icono" href="#/comunidad" aria-label="Volver a la comunidad">' + icono('regresar', 20) + '</a>' +
+        '<div><div class="etiqueta" style="color:' + T.color + ';display:flex;align-items:center;gap:6px">' + icono(T.icono, 16) + T.nombre + (p.fijada ? ' · Fijada' : '') + '</div><h1 style="font-size:24px;line-height:30px">' + esc(p.asunto) + '</h1></div></div></div>' +
+      '<div class="pub">' +
+        '<article class="card pub-post">' +
+          '<header>' + S.avatar(p.autor_nombre, 'lg') + '<div><b>' + esc(p.autor_nombre) + '</b><small>' + [p.autor_area, p.plataforma].filter(Boolean).map(esc).join(' · ') + ' · ' + esc(S.fechaHora(p.creado_en)) + '</small></div>' + S.chipEstadoCom(p.estado) + '</header>' +
+          '<div class="det-mensaje">' + esc(p.mensaje) + '</div>' +
+          (p.imagen_path ? '<div id="pub-img"><div class="cargando" style="padding:16px">' + icono('actualizar', 18, 'spin') + 'Cargando imagen…</div></div>' : '') +
+          '<footer class="nota">' + icono('ver', 14) + ' ' + S.num(p.vistas || 0) + ((p.vistas || 0) === 1 ? ' vista' : ' vistas') + ' · ' + icono('opinion', 14) + ' <span id="pub-n">' + (p.respuestas || []).length + '</span> ' + ((p.respuestas || []).length === 1 ? 'respuesta' : 'respuestas') + '</footer>' +
+        '</article>' +
+        (esCoord() ? '<aside class="card pub-admin"><div class="card-head"><h3>' + icono('ajustes', 18) + 'Moderación</h3></div><div class="card-body" style="display:grid;gap:12px">' +
+          '<div class="campo"><label for="pub-est">Estado</label><select class="select" id="pub-est">' + S.ORDEN_ESTADOS_COMUNIDAD.map(function (k) { return '<option value="' + k + '"' + (p.estado === k ? ' selected' : '') + '>' + S.ESTADOS_COMUNIDAD[k].nombre + '</option>'; }).join('') + '</select></div>' +
+          '<button class="btn btn-secundario" data-pubacc="fijar">' + icono('fijar', 18) + (p.fijada ? 'Desfijar' : 'Fijar arriba') + '</button>' +
+          '<button class="btn btn-terciario" data-pubacc="eliminar" style="color:var(--crit-t)">' + icono('eliminar', 18) + 'Eliminar publicación</button>' +
+        '</div></aside>' : '') +
+        '<section class="card pub-resp"><div class="card-head"><h3>' + icono('opinion', 18) + 'Conversación del equipo</h3></div>' +
+          '<div class="card-body"><div id="pub-lista" class="pub-lista"><div class="cargando">' + icono('actualizar', 18, 'spin') + '</div></div>' +
+          '<form id="pub-form" class="pub-form"><label class="sr" for="pub-txt">Tu respuesta</label>' + S.avatar(st.yo.nombre) +
+            '<textarea class="textarea" id="pub-txt" maxlength="2000" placeholder="Comparte tu opinión, propuesta o avance…"></textarea>' +
+            '<button class="btn btn-primario" type="submit">' + icono('enviar', 18) + 'Responder</button></form></div></section>' +
+      '</div>';
+
+    async function pintarRespuestas() {
+      try {
+        var rs = await API.respuestas(id);
+        $('#pub-n', v) && ($('#pub-n', v).textContent = rs.length);
+        $('#pub-lista', v).innerHTML = rs.length ? rs.map(function (r) {
+          var n = nombreDe(r.autor_id) || 'Integrante', puede = esCoord() || r.autor_id === st.yo.id;
+          return '<div class="pub-r">' + S.avatar(n) + '<div class="cuerpo"><div><b>' + esc(n) + '</b> <small title="' + esc(S.fechaHora(r.creado_en)) + '">' + S.relativo(r.creado_en) + '</small>' +
+            (puede ? '<button class="btn btn-terciario btn-icono btn-sm" data-borrar-resp="' + r.id + '" aria-label="Borrar respuesta">' + icono('eliminar', 16) + '</button>' : '') + '</div>' +
+            '<div class="burbuja">' + esc(r.texto) + '</div></div></div>';
+        }).join('') : '<p class="nota" style="margin:0">Nadie ha respondido todavía. Sé el primero en comentar.</p>';
+      } catch (e) { $('#pub-lista', v).innerHTML = '<span class="nota">' + esc(e.message) + '</span>'; }
+    }
+    $('#pub-form', v).addEventListener('submit', async function (e) {
+      e.preventDefault();
+      var ta = $('#pub-txt', v), txt = ta.value.trim(); if (!txt) return;
+      var b = $('button', this); b.disabled = true;
+      try { await API.responder(id, txt); ta.value = ''; await pintarRespuestas(); st.pubs = await API.publicaciones(); pintarMenu(); }
+      catch (ex) { S.aviso('No se pudo responder', ex.message, 'critico'); }
+      b.disabled = false;
+    });
+    $('.pub', v).addEventListener('click', async function (e) {
+      var br = e.target.closest('[data-borrar-resp]');
+      if (br) {
+        if (!confirm('¿Borrar esta respuesta?')) return;
+        try { await API.eliminarRespuesta(+br.dataset.borrarResp); await pintarRespuestas(); } catch (ex) { S.aviso('No se pudo borrar', ex.message, 'critico'); }
+        return;
+      }
+      var b = e.target.closest('[data-pubacc]'); if (!b) return;
+      try {
+        if (b.dataset.pubacc === 'fijar') { await API.actualizarPublicacion(id, { fijada: !p.fijada }); S.aviso(p.fijada ? 'Publicación desfijada' : 'Publicación fijada'); }
+        else if (b.dataset.pubacc === 'eliminar') {
+          if (!confirm('¿Eliminar la publicación «' + p.asunto + '» y sus respuestas?')) return;
+          await API.eliminarPublicacion(p); S.aviso('Publicación eliminada');
+          st.pubs = st.pubs.filter(function (x) { return x.id !== id; }); location.hash = '#/comunidad'; return;
+        }
+        st.pubs = await API.publicaciones(); pintarMenu(); vistaPublicacion(v, id);
+      } catch (ex) { S.aviso('No se pudo completar', ex.message, 'critico'); }
+    });
+    var se = $('#pub-est', v);
+    if (se) se.addEventListener('change', async function () {
+      try { await API.actualizarPublicacion(id, { estado: se.value }); S.aviso('Estado: ' + S.ESTADOS_COMUNIDAD[se.value].nombre); st.pubs = await API.publicaciones(); pintarMenu(); vistaPublicacion(v, id); }
+      catch (ex) { S.aviso('No se pudo cambiar el estado', ex.message, 'critico'); }
+    });
+    v._refrescar = function (tablas) { pintarMenu(); if (!tablas || tablas.comunidad_respuestas || API.modo === 'demo') pintarRespuestas(); };
+    pintarRespuestas();
+    if (p.imagen_path) {
+      try {
+        var url = await API.urlImagen(p.imagen_path), c = $('#pub-img', v);
+        if (c) { c.innerHTML = url ? '<img class="det-img" src="' + esc(url) + '" alt="Imagen adjunta">' : '<span class="nota">La imagen ya no está disponible.</span>'; var im = $('img', c); if (im) im.addEventListener('click', function () { modalImagen(url); }); }
+      } catch (e) { var c2 = $('#pub-img', v); if (c2) c2.innerHTML = '<span class="nota">' + esc(e.message) + '</span>'; }
+    }
+  }
+
   /* =================================================================
      Compartir el formulario público
      ================================================================= */
@@ -983,6 +1416,8 @@
       }
       var tk = e.target.closest('[data-ticket]');
       if (tk && $('#vista').contains(tk)) { location.hash = '#/ticket/' + tk.dataset.ticket; return; }
+      var pb = e.target.closest('tr[data-pub]');
+      if (pb && $('#vista').contains(pb)) { location.hash = '#/comunidad/' + pb.dataset.pub; return; }
       var per = e.target.closest('[data-editar-persona]');
       if (per) { e.stopPropagation(); modalPersona(per.dataset.editarPersona); return; }
       var pr = e.target.closest('[data-persona]');
@@ -1014,7 +1449,7 @@
     });
 
     document.addEventListener('keydown', function (e) {
-      if (e.key === 'Enter' && e.target.matches && e.target.matches('[data-ticket],[data-persona]')) e.target.click();
+      if (e.key === 'Enter' && e.target.matches && e.target.matches('[data-ticket],[data-persona],tr[data-pub]')) e.target.click();
     });
     document.addEventListener('focusout', function () {
       setTimeout(function () { if (st.renderPendiente && !$('.velo') && !($('#vista').contains(document.activeElement) && /INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName))) pintarVistaBase(true); }, 100);

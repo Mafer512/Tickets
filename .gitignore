@@ -4,3 +4,7 @@ node_modules/
 .DS_Store
 Thumbs.db
 .env
+
+# Material de referencia interno (manuales y diagramas del asistente)
+Guia_*.pdf
+mermaid-diagram.png

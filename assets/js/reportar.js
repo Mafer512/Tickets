@@ -7,6 +7,13 @@
   var imagen = null; // Blob comprimido listo para subir
   var tarjetaHTML;
 
+  var POR_TIPO = {
+    sugerencia: { desc: 'Tu idea llega al equipo de soporte, que la revisa y la comenta en su espacio de comunidad.', boton: 'Enviar idea', ic: 'enviar', ph: 'Cuéntanos tu idea: qué mejorarías y por qué' },
+    opinion: { desc: 'Tu opinión llega al equipo de soporte y la comentan en su espacio de comunidad.', boton: 'Enviar opinión', ic: 'enviar', ph: 'Cuéntanos qué te parece la plataforma' },
+    consulta: { desc: 'Te atiende un asistente paso a paso con la guía de usuario y, si hace falta, un colaborador del equipo.', boton: 'Continuar con el asistente', ic: 'bot', ph: 'Describe tu duda: qué intentabas hacer y qué pasó' },
+    incidencia: { desc: 'Se registra un ticket con folio y el asistente te ayuda a resolverlo mientras el equipo lo atiende.', boton: 'Enviar reporte', ic: 'enviar', ph: 'Describe el problema: qué hacías, qué mensaje apareció y desde cuándo pasa' }
+  };
+
   var AYUDA_PRI = {
     baja: 'Puede esperar; no afecta la operación.',
     media: 'Afecta mi trabajo, pero tengo una alternativa.',
@@ -36,6 +43,7 @@
       return '<label><input type="radio" name="prioridad" value="' + k + '"' + (k === 'media' ? ' checked' : '') + '><span>' + icono(P.icono, 16) + P.nombre + '</span></label>';
     }).join('');
     $('#ayuda-pri').textContent = AYUDA_PRI.media;
+    aplicarTipo(tipoIni);
 
     var origen = params.get('origen') || params.get('plataforma') || '';
     var plats = CFG.PLATAFORMAS.slice();
@@ -49,7 +57,17 @@
     } catch (e) {}
   }
 
+  function tipoActual() { var r = document.querySelector('input[name=tipo]:checked'); return r ? r.value : 'sugerencia'; }
+  function aplicarTipo(k) {
+    var T = POR_TIPO[k];
+    $('#desc-tipo').innerHTML = icono(S.TIPOS_COMUNIDAD.indexOf(k) >= 0 ? 'equipo' : (k === 'consulta' ? 'bot' : 'documento'), 16) + '<span>' + T.desc + '</span>';
+    $('#c-prioridad').classList.toggle('oculto', S.TIPOS_COMUNIDAD.indexOf(k) >= 0);
+    $('#mensaje').placeholder = T.ph;
+    var b = $('#btn-enviar'); if (!b.disabled) b.innerHTML = icono(T.ic, 20) + T.boton;
+  }
+
   function eventos() {
+    $('#tipos').addEventListener('change', function (e) { if (e.target.name === 'tipo') aplicarTipo(e.target.value); });
     $('#prioridades').addEventListener('change', function (e) { $('#ayuda-pri').textContent = AYUDA_PRI[e.target.value]; });
     $('#plataforma').addEventListener('change', function () { $('#plataforma-otra').classList.toggle('oculto', this.value !== 'Otra'); });
     $('#mensaje').addEventListener('input', function () { $('#contador').textContent = this.value.length + ' / 2000'; });
@@ -108,7 +126,7 @@
     if (!validar()) return;
     var plat = $('#plataforma').value === 'Otra' ? ($('#plataforma-otra').value.trim() || 'Otra') : $('#plataforma').value;
     var datos = {
-      tipo: document.querySelector('input[name=tipo]:checked').value,
+      tipo: tipoActual(),
       prioridad: document.querySelector('input[name=prioridad]:checked').value,
       solicitante_nombre: $('#nombre').value.trim(),
       solicitante_area: $('#area').value.trim(),
@@ -119,30 +137,78 @@
       navegador: S.navegadorActual()
     };
     var btn = $('#btn-enviar');
-    btn.disabled = true; btn.innerHTML = icono('actualizar', 20, 'spin') + 'Enviando…';
+    btn.disabled = true; btn.innerHTML = icono('actualizar', 20, 'spin') + (datos.tipo === 'consulta' ? 'Abriendo el asistente…' : 'Enviando…');
     try {
-      var folio = await API.crearTicketPublico(datos, imagen);
       try { localStorage.setItem('saga-reportante', JSON.stringify({ nombre: datos.solicitante_nombre, area: datos.solicitante_area })); } catch (x) {}
-      mostrarExito(folio, datos);
-      if (embebido) window.parent.postMessage({ tipo: 'saga-tickets:enviado', folio: folio }, '*');
+      if (S.TIPOS_COMUNIDAD.indexOf(datos.tipo) >= 0) {
+        // Ideas y opiniones: van a la Comunidad del equipo, no generan ticket
+        await API.crearPublicacionPublica({ tipo: datos.tipo, asunto: datos.asunto, mensaje: datos.mensaje, autor_nombre: datos.solicitante_nombre,
+          autor_area: datos.solicitante_area, plataforma: datos.plataforma, navegador: datos.navegador }, imagen);
+        mostrarGracias(datos);
+        avisarPadre({ tipo: 'saga-tickets:enviado', categoria: datos.tipo, folio: null });
+      } else if (datos.tipo === 'consulta') {
+        // Necesito ayuda: no genera ticket; lo atiende el asistente
+        var img = imagen;
+        mostrarAsistenteEnCurso(datos);
+        Asistente.abrir({ modo: 'consulta', datos: datos, imagen: img, ticket: null,
+          alTicket: function (r) { mostrarExito(r.folio, datos, true); avisarPadre({ tipo: 'saga-tickets:enviado', categoria: 'consulta', folio: r.folio }); } });
+      } else {
+        // Reportar problema: genera ticket y el asistente intenta resolverlo
+        var r = await API.crearTicketPublico(datos, imagen);
+        mostrarExito(r.folio, datos, true);
+        avisarPadre({ tipo: 'saga-tickets:enviado', categoria: 'incidencia', folio: r.folio });
+        Asistente.abrir({ modo: 'incidencia', datos: datos, imagen: null, ticket: r });
+      }
     } catch (ex) {
-      err.innerHTML = icono('critico', 20) + '<div><b>No se pudo enviar el reporte</b><p>' + S.esc(ex.message) + ' Tus datos siguen en pantalla.</p></div>';
+      err.innerHTML = icono('critico', 20) + '<div><b>No se pudo enviar</b><p>' + S.esc(ex.message) + ' Tus datos siguen en pantalla.</p></div>';
       err.classList.remove('oculto');
       btn.disabled = false; btn.innerHTML = icono('enviar', 20) + 'Reintentar';
     }
   }
 
-  function mostrarExito(folio, d) {
+  function avisarPadre(msg) { if (embebido) window.parent.postMessage(msg, '*'); }
+
+  function pantalla(html) {
+    tarjetaHTML = tarjetaHTML || $('#tarjeta').innerHTML;
+    $('#tarjeta').innerHTML = '<div class="exito-envio">' + html + '</div>';
+    var otro = $('#otro');
+    if (otro) otro.addEventListener('click', function () { $('#tarjeta').innerHTML = tarjetaHTML; imagen = null; construir(); eventos(); });
+    var asis = $('#abrir-asistente');
+    if (asis) asis.addEventListener('click', function () { Asistente.mostrar(); });
+  }
+
+  function mostrarGracias(d) {
+    var T = S.TIPOS[d.tipo];
+    pantalla(
+      '<div class="ic-grande">' + icono(T.icono, 34) + '</div>' +
+      '<h1 style="font-size:22px">¡Gracias, ' + S.esc(d.solicitante_nombre.split(' ')[0]) + '!</h1>' +
+      '<p style="margin:0;color:var(--tx-2);max-width:440px">Tu ' + (d.tipo === 'opinion' ? 'opinión' : 'idea de mejora') + ' llegó al equipo de soporte el ' + S.fechaHora(new Date().toISOString()) +
+      '. La revisarán y la comentarán en su espacio de comunidad.</p>' +
+      '<div style="display:flex;gap:8px;flex-wrap:wrap;justify-content:center;margin-top:8px"><button class="btn btn-primario" id="otro">' + icono('nuevo', 18) + 'Enviar otra</button></div>');
+  }
+
+  function mostrarAsistenteEnCurso(d) {
+    pantalla(
+      '<div class="ic-grande">' + icono('bot', 34) + '</div>' +
+      '<h1 style="font-size:22px">Te atiende el asistente</h1>' +
+      '<p style="margin:0;color:var(--tx-2);max-width:440px">Sigue los pasos en la ventana del asistente. Si tu caso no se resuelve, te comunica con un colaborador o crea un ticket con folio.</p>' +
+      '<div style="display:flex;gap:8px;flex-wrap:wrap;justify-content:center;margin-top:8px">' +
+        '<button class="btn btn-primario" id="abrir-asistente">' + icono('chat', 18) + 'Abrir asistente</button>' +
+        '<button class="btn btn-secundario" id="otro">' + icono('nuevo', 18) + 'Enviar otro reporte</button></div>');
+  }
+
+  function mostrarExito(folio, d, conAsistente) {
     tarjetaHTML = tarjetaHTML || $('#tarjeta').innerHTML;
     $('#tarjeta').innerHTML =
       '<div class="exito-envio">' +
         '<div class="ic-grande">' + icono('exito', 34) + '</div>' +
         '<h1 style="font-size:22px">¡Reporte enviado!</h1>' +
-        '<p style="margin:0;color:var(--tx-2);max-width:420px">Gracias, ' + S.esc(d.solicitante_nombre.split(' ')[0]) + '. Tu ' + S.TIPOS[d.tipo].nombre.toLowerCase() +
-        ' quedó registrada el ' + S.fechaHora(new Date().toISOString()) + '. Guarda tu folio para consultar su avance:</p>' +
+        '<p style="margin:0;color:var(--tx-2);max-width:420px">Gracias, ' + S.esc(d.solicitante_nombre.split(' ')[0]) + '. Tu ' + (d.tipo === 'consulta' ? 'solicitud de ayuda' : 'reporte') +
+        ' quedó registrado el ' + S.fechaHora(new Date().toISOString()) + '. Guarda tu folio para consultar su avance:</p>' +
         '<div class="folio-grande" id="folio-txt">' + S.esc(folio) + '</div>' +
         '<div style="display:flex;gap:8px;flex-wrap:wrap;justify-content:center;margin-top:8px">' +
           '<button class="btn btn-secundario" id="copiar">' + icono('copiar', 18) + 'Copiar folio</button>' +
+          (conAsistente ? '<button class="btn btn-secundario" id="abrir-asistente">' + icono('chat', 18) + 'Abrir asistente</button>' : '') +
           '<button class="btn btn-primario" id="otro">' + icono('nuevo', 18) + 'Enviar otro reporte</button>' +
         '</div>' +
       '</div>';
@@ -152,6 +218,8 @@
     $('#otro').addEventListener('click', function () {
       $('#tarjeta').innerHTML = tarjetaHTML; imagen = null; construir(); eventos();
     });
+    var asis = $('#abrir-asistente');
+    if (asis) asis.addEventListener('click', function () { Asistente.mostrar(); });
   }
 
   function consultarFolio() {
@@ -190,4 +258,5 @@
   }
   construir();
   eventos();
+  Asistente.reanudar();
 })();

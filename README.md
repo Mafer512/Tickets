@@ -1,25 +1,42 @@
-# S.A.G.A. · Gestor de Tickets
+# Gestor de Tickets · AIFA
 
-Plataforma para recibir y dar seguimiento a **sugerencias, opiniones, consultas e incidencias** de las plataformas web del AIFA. Sigue la *Guía de identidad visual S.A.G.A. v1.0* (paleta verde/plata/grafito, estela tricolor, Montserrat + Inter + IBM Plex Mono, iconografía lineal).
+Plataforma para atender lo que llega desde las plataformas web del AIFA: **problemas y dudas** (tickets, con un asistente que intenta resolverlos primero) e **ideas y opiniones** (foro de la Comunidad). Sigue la *Guía de identidad visual S.A.G.A. v1.0* (paleta verde/plata/grafito, Montserrat + Inter + IBM Plex Mono, iconografía lineal).
 
-Desarrollado por **Grupo de Soporte Digital**.
+## Qué pasa con cada opción del formulario
+
+| Opción | ¿Genera ticket? | Qué pasa |
+|---|---|---|
+| **Reportar problema** | Sí, al enviar | Se crea el folio y se abre el **asistente**, que propone soluciones de la guía de usuario. Si se resuelve, el folio se marca resuelto; si no, puede hablar con un colaborador o dejar el resumen en el folio. |
+| **Necesito ayuda** | Solo si hace falta | Se abre el **asistente** en la misma página. Si no se resuelve, la persona habla con un colaborador en vivo o crea un ticket con el resumen del caso. |
+| **Idea de mejora** / **Opinión** | No | Se publica en **Comunidad**, el foro del equipo. |
+
+### Asistente (sin IA)
+Funciona por botones, una pregunta a la vez (menú → tema → problema → solución → ¿se resolvió?). Las respuestas salen de la *Guía de usuario de Conciliación de Manifiestos v1.3* (capítulo 22 y guías paso a paso) y viven en `assets/js/asistente-datos.js`. Antes del menú busca palabras clave del asunto y el mensaje para sugerir los casos más parecidos.
+
+Cuando nada funciona, arma un **resumen del caso** y revisa si hay un integrante con el gestor abierto:
+- **Hay colaborador** → la persona puede pedir chat: en el gestor suena una **alarma** y aparece un aviso con el botón **Atender**; mientras tanto la persona ve «se resolverá a la brevedad».
+- **No hay** → crea el ticket (o, si ya tenía folio, le agrega el resumen) y muestra el folio.
 
 ## Páginas
 
 | Página | Acceso | Para qué |
 |---|---|---|
-| `reportar.html` | Público, sin login | Formulario para enviar un reporte. Es la página a la que apunta el botón «Sugerencias» de AIFA Operaciones. |
+| `reportar.html` | Público, sin login | Formulario y asistente. Es la página a la que apunta el botón «Sugerencias» de AIFA Operaciones. |
 | `index.html` | Público | Inicio de sesión del equipo. |
-| `app.html` | Solo integrantes con sesión | Tablero, lista, detalle, asignación, estadísticas y desempeño. |
+| `app.html` | Solo integrantes con sesión | Tablero, lista, detalle, asignación, **chats en vivo**, **comunidad**, estadísticas y desempeño. |
 
 ### Qué registra cada ticket
-Categoría (sugerencia, opinión, consulta, incidencia), prioridad (baja, media, alta, crítica), asunto, mensaje, nombre de quien lo envía, área (opcional), captura de pantalla (opcional), **plataforma web de origen**, **fecha y hora de registro** (hora del servidor), navegador/equipo y página de origen. Cada ticket recibe un folio `TCK-AAAA-00000`.
+Categoría (incidencia o consulta), prioridad (baja, media, alta, crítica), asunto, mensaje, nombre de quien lo envía, área (opcional), captura de pantalla (opcional), **plataforma web de origen**, **fecha y hora de registro** (hora del servidor), navegador/equipo y página de origen. Cada ticket recibe un folio `TCK-AAAA-00000`.
 
 ### Roles
 - **Coordinador**: ve todo, asigna y reasigna, cambia prioridad y estado, elimina tickets y administra integrantes.
 - **Agente**: ve todo, crea tickets internos, comenta y cambia el estado **solo de los tickets que tiene asignados**.
 
 Las reglas se aplican en la base de datos (RLS y triggers de `supabase/schema.sql`), no solo en la interfaz.
+
+### Atención
+- **Chats en vivo**: conversaciones en espera (con alarma sonora, aviso y número rojo en el menú), en curso y cerradas. Muestra el resumen que preparó el asistente; desde ahí se toma el chat, se crea un ticket con la conversación o se cierra. El botón *Avisarme aunque esté en otra pestaña* activa las notificaciones del navegador.
+- **Comunidad**: foro de ideas y opiniones con estado (abierta, en análisis, aceptada, implementada, cerrada), respuestas del equipo, vistas y participantes. El coordinador cambia el estado, fija o elimina publicaciones.
 
 ### Análisis
 - **Estadísticas**: recibidos, resueltos, tasa de resolución, pendientes, sin asignar, tiempo promedio; gráficas por día, categoría, prioridad, estado, plataforma y por integrante.
@@ -32,7 +49,7 @@ Si `assets/js/config.js` no tiene datos de Supabase, todo funciona en **modo dem
 
 ### 1. Supabase
 1. Crea un proyecto en [supabase.com](https://supabase.com) (o usa el que ya tienen).
-2. En **SQL Editor** pega y ejecuta completo `supabase/schema.sql`. Crea tablas, reglas de seguridad, el bucket privado `capturas` y activa el tiempo real.
+2. En **SQL Editor** pega y ejecuta completo `supabase/schema.sql`. Crea tablas, reglas de seguridad, el bucket privado `capturas` y activa el tiempo real. Se puede volver a ejecutar sin perder datos: hazlo cada vez que se actualice el archivo.
 3. Crea **solo al primer coordinador** en **Authentication › Users › Add user** (correo + contraseña, marca *Auto confirm user*).
 4. Hazlo coordinador (SQL Editor):
    ```sql
@@ -62,7 +79,7 @@ En el botón «Sugerencias» de AIFA Operaciones basta un hipervínculo:
 ```
 Parámetros opcionales de `reportar.html`:
 - `origen=Nombre` registra la plataforma automáticamente.
-- `tipo=sugerencia|opinion|consulta|incidencia` preselecciona la categoría.
+- `tipo=incidencia|consulta|sugerencia|opinion` preselecciona la opción (problema, ayuda, idea, opinión).
 - `tema=oscuro` usa el modo oscuro.
 - `embed=1` versión sin encabezado para mostrarla dentro de un `<iframe>`; avisa a la página padre con `postMessage` (`saga-tickets:enviado`, `saga-tickets:cerrar`).
 
@@ -79,6 +96,8 @@ assets/js/api.js      capa de datos (Supabase o demostración)
 assets/js/app.js      vistas de la aplicación
 assets/js/graficas.js gráficas SVG sin dependencias
 assets/js/reportar.js formulario público
+assets/js/asistente.js        asistente por botones y chat en vivo (lado público)
+assets/js/asistente-datos.js  base de conocimiento tomada de la guía de usuario
 assets/img/           logotipos AIFA, emblema GSD y greca
 supabase/schema.sql   base de datos, seguridad y almacenamiento
 ```

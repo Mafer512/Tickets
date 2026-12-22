@@ -27,6 +27,9 @@
     return m;
   }
 
+  // Canal de presencia: el gestor anuncia que hay colaboradores en línea
+  var CANAL_PRESENCIA = 'saga-soporte-presencia';
+
   /* =================================================================
      Backend Supabase
      ================================================================= */
@@ -87,6 +90,7 @@
         var fila = Object.assign({}, d, { imagen_path: ruta, origen: 'interno', creado_por: perfilActual.id });
         return chk(await sb.from('tickets').insert(fila).select().single());
       },
+      // Devuelve { id, folio, token }
       async crearTicketPublico(d, imagen) {
         var ruta = imagen ? await subir('publico', imagen) : null;
         return chk(await sb.rpc('crear_ticket_publico', {
@@ -95,6 +99,83 @@
           p_pagina: d.pagina_origen || '', p_navegador: d.navegador || '', p_imagen_path: ruta
         }));
       },
+      async crearPublicacionPublica(d, imagen) {
+        var ruta = imagen ? await subir('publico', imagen) : null;
+        return chk(await sb.rpc('crear_publicacion_publica', {
+          p_tipo: d.tipo, p_asunto: d.asunto, p_mensaje: d.mensaje, p_nombre: d.autor_nombre, p_area: d.autor_area || '',
+          p_plataforma: d.plataforma || 'Web', p_navegador: d.navegador || '', p_imagen_path: ruta
+        }));
+      },
+      async notaTicketPublico(folio, token, texto, resuelto) {
+        chk(await sb.rpc('nota_ticket_publico', { p_folio: folio, p_token: token, p_texto: texto || '', p_resuelto: !!resuelto }));
+      },
+
+      /* ----- Chat en vivo: lado público (id + token) ----- */
+      hayColaboradores() {
+        return new Promise(function (res) {
+          var ch = sb.channel(CANAL_PRESENCIA), hecho = false;
+          var cuantos = function () { try { return Object.keys(ch.presenceState()).length; } catch (e) { return 0; } };
+          var fin = function (v) { if (hecho) return; hecho = true; try { sb.removeChannel(ch); } catch (e) {} res(v); };
+          ch.on('presence', { event: 'sync' }, function () { if (cuantos() > 0) fin(true); });
+          ch.subscribe(function (s) {
+            if (s === 'SUBSCRIBED') setTimeout(function () { fin(cuantos() > 0); }, 2500);
+            if (s === 'CHANNEL_ERROR' || s === 'TIMED_OUT') fin(false);
+          });
+          setTimeout(function () { fin(cuantos() > 0); }, 6000);
+        });
+      },
+      async iniciarConversacion(d) {
+        return chk(await sb.rpc('iniciar_conversacion', {
+          p_tipo: d.tipo, p_nombre: d.nombre, p_area: d.area || '', p_plataforma: d.plataforma || 'Web', p_asunto: d.asunto || '',
+          p_resumen: d.resumen || '', p_mensaje_inicial: d.mensaje_inicial || null, p_folio: d.folio || null, p_token_ticket: d.token_ticket || null
+        }));
+      },
+      async enviarMensajePublico(id, token, texto) { return chk(await sb.rpc('enviar_mensaje_conversacion', { p_id: id, p_token: token, p_texto: texto })); },
+      async leerConversacion(id, token, desde) { return chk(await sb.rpc('leer_conversacion', { p_id: id, p_token: token, p_desde: desde || 0 })); },
+      async cerrarConversacionPublica(id, token) { chk(await sb.rpc('cerrar_conversacion_publica', { p_id: id, p_token: token })); },
+      async vincularTicketConversacion(id, token, folio, tokenTicket) {
+        chk(await sb.rpc('vincular_ticket_conversacion', { p_id: id, p_token: token, p_folio: folio, p_token_ticket: tokenTicket }));
+      },
+
+      /* ----- Chat en vivo: lado del equipo ----- */
+      async conversaciones() {
+        return chk(await sb.from('conversaciones').select('*').order('actualizado_en', { ascending: false }).limit(300));
+      },
+      async mensajes(convId) {
+        return chk(await sb.from('conversacion_mensajes').select('*').eq('conversacion_id', convId).order('id'));
+      },
+      async enviarMensaje(convId, texto, autor) {
+        return chk(await sb.from('conversacion_mensajes').insert({ conversacion_id: convId, autor: autor || 'miembro', autor_id: perfilActual.id, texto: texto }).select().single());
+      },
+      async actualizarConversacion(id, cambios) {
+        return chk(await sb.from('conversaciones').update(cambios).eq('id', id).select().single());
+      },
+      anunciarDisponible() {
+        var ch = sb.channel(CANAL_PRESENCIA, { config: { presence: { key: 'm-' + Math.random().toString(36).slice(2, 10) } } });
+        ch.subscribe(function (s) { if (s === 'SUBSCRIBED') ch.track({ en_linea: true }); });
+        return function () { try { ch.untrack(); sb.removeChannel(ch); } catch (e) {} };
+      },
+
+      /* ----- Comunidad ----- */
+      async publicaciones() {
+        return chk(await sb.from('comunidad').select('*, comunidad_respuestas(autor_id, creado_en)').order('creado_en', { ascending: false }).limit(1000))
+          .map(function (p) { p.respuestas = p.comunidad_respuestas || []; delete p.comunidad_respuestas; return p; });
+      },
+      async respuestas(pubId) {
+        return chk(await sb.from('comunidad_respuestas').select('*').eq('publicacion_id', pubId).order('creado_en'));
+      },
+      async responder(pubId, texto) {
+        return chk(await sb.from('comunidad_respuestas').insert({ publicacion_id: pubId, autor_id: perfilActual.id, texto: texto }).select().single());
+      },
+      async eliminarRespuesta(id) { chk(await sb.from('comunidad_respuestas').delete().eq('id', id)); },
+      async actualizarPublicacion(id, cambios) {
+        return chk(await sb.from('comunidad').update(cambios).eq('id', id).select().single());
+      },
+      async eliminarPublicacion(p) {
+        chk(await sb.from('comunidad').delete().eq('id', p.id));
+        if (p.imagen_path) await sb.storage.from(CFG.BUCKET).remove([p.imagen_path]);
+      },
+      async verPublicacion(id) { try { await sb.rpc('ver_publicacion', { p_id: id }); } catch (e) {} },
       async consultarFolio(folio) {
         var r = chk(await sb.rpc('consultar_folio', { p_folio: folio }));
         return r && r[0] || null;
@@ -120,10 +201,15 @@
         cacheUrls[ruta] = { url: r.signedUrl, exp: Date.now() + 50 * 60 * 1000 };
         return r.signedUrl;
       },
+      // cb({ tabla, evento, nuevo, viejo })
       suscribir(cb) {
-        var canal = sb.channel('tickets-cambios')
-          .on('postgres_changes', { event: '*', schema: 'public', table: 'tickets' }, function (p) { cb(p); })
-          .subscribe();
+        var canal = sb.channel('saga-cambios');
+        ['tickets', 'conversaciones', 'conversacion_mensajes', 'comunidad', 'comunidad_respuestas'].forEach(function (t) {
+          canal.on('postgres_changes', { event: '*', schema: 'public', table: t }, function (p) {
+            cb({ tabla: t, evento: p.eventType, nuevo: p.new, viejo: p.old });
+          });
+        });
+        canal.subscribe();
         return function () { sb.removeChannel(canal); };
       }
     };
@@ -133,7 +219,8 @@
      Backend de demostración (localStorage) — imita las reglas del SQL
      ================================================================= */
   function backendDemo() {
-    var K = { u: 'saga-demo-usuarios', t: 'saga-demo-tickets', a: 'saga-demo-actividad', s: 'saga-demo-sesion', img: 'saga-demo-img:' };
+    var K = { u: 'saga-demo-usuarios', t: 'saga-demo-tickets', a: 'saga-demo-actividad', s: 'saga-demo-sesion', img: 'saga-demo-img:',
+      c: 'saga-demo-comunidad', cr: 'saga-demo-comunidad-resp', cv: 'saga-demo-conversaciones', cm: 'saga-demo-conv-mensajes', pres: 'saga-demo-presencia' };
     function leer(k, d) { try { var v = localStorage.getItem(k); return v ? JSON.parse(v) : d; } catch (e) { return d; } }
     function guardar(k, v) {
       try { localStorage.setItem(k, JSON.stringify(v)); }
@@ -144,6 +231,7 @@
     function uid() { return 'u-' + Math.random().toString(36).slice(2, 10); }
 
     sembrar();
+    sembrarComunidad();
     var perfilActual = null;
 
     function folio(id, iso) { return 'TCK-' + new Date(iso).getFullYear() + '-' + String(id).padStart(5, '0'); }
@@ -174,7 +262,7 @@
       var t = Object.assign({
         prioridad: 'media', solicitante_area: '', plataforma: 'Web', pagina_origen: '', navegador: '', imagen_path: null,
         asignado_a: null, asignado_por: null, asignado_en: null, resuelto_en: null, creado_por: null, origen: 'publico'
-      }, d, { id: id, folio: folio(id, cuando), creado_en: cuando, actualizado_en: cuando });
+      }, d, { id: id, folio: folio(id, cuando), creado_en: cuando, actualizado_en: cuando, token_publico: 'tk-' + Math.random().toString(36).slice(2, 12) });
       t.estado = t.asignado_a ? 'asignado' : 'nuevo';
       if (t.asignado_a) { t.asignado_en = cuando; t.asignado_por = autor; }
       ts.push(t); guardar(K.t, ts);
@@ -183,7 +271,7 @@
     }
 
     function validar(d) {
-      if (!window.SAGA.TIPOS[d.tipo]) throw new Error('Tipo de ticket no válido.');
+      if (window.SAGA.TIPOS_TICKET.indexOf(d.tipo) < 0) throw new Error('Las ideas y opiniones se publican en la comunidad, no como ticket.');
       if (!d.asunto || d.asunto.trim().length < 3 || d.asunto.length > 120) throw new Error('El asunto debe tener entre 3 y 120 caracteres.');
       if (!d.mensaje || d.mensaje.trim().length < 5 || d.mensaje.length > 2000) throw new Error('El mensaje debe tener entre 5 y 2000 caracteres.');
       if (!d.solicitante_nombre || d.solicitante_nombre.trim().length < 2) throw new Error('Escribe el nombre de quien envía.');
@@ -203,15 +291,15 @@
       var ejemplos = [
         ['incidencia', 'No carga el tablero de slots', 'Al entrar a Coordinación de Slots la página se queda en blanco después de iniciar sesión.', 'Coordinación de Slots'],
         ['consulta', '¿Cómo exporto el reporte mensual?', 'Necesito descargar en Excel el resumen de operaciones del mes pasado y no encuentro la opción.', 'Dirección de Operaciones'],
-        ['sugerencia', 'Agregar filtro por aerolínea', 'Sería útil filtrar las operaciones por aerolínea en la vista de aviación comercial.', 'Aviación Comercial'],
-        ['opinion', 'La nueva vista es más clara', 'El rediseño del menú principal facilita encontrar los módulos. Buen trabajo.', 'Ingeniería'],
+        ['consulta', '¿Qué código uso para una demora?', 'El vuelo llegó 40 minutos tarde y no sé qué código de demora capturar.', 'Conciliación'],
+        ['incidencia', 'El contador de capturados no sube', 'Capturé la hora de recepción, pero el vuelo sigue apareciendo sin capturar.', 'Conciliación'],
         ['incidencia', 'Error al guardar bitácora', 'Al guardar la bitácora del turno nocturno aparece "Error 500" y se pierde la información.', 'Centro de Control'],
         ['consulta', 'Alta de usuario nuevo', 'Ingresó personal nuevo al área y requiere acceso a la plataforma.', 'Recursos Humanos'],
-        ['sugerencia', 'Modo oscuro para turno nocturno', 'Proponemos un modo oscuro para reducir el cansancio visual en el turno de noche.', 'Centro de Control'],
+        ['consulta', 'No veo el botón de Cierre', 'Me pidieron hacer el cierre de pasajeros, pero no aparece el botón.', 'Dirección de Operaciones'],
         ['incidencia', 'Cifras de combustible duplicadas', 'En el módulo de combustibles los totales del día aparecen duplicados.', 'Combustibles'],
-        ['opinion', 'Tiempos de carga lentos', 'En horas pico la plataforma tarda bastante en responder.', 'Aviación General'],
+        ['incidencia', 'Tiempos de carga lentos', 'En horas pico la plataforma tarda bastante en responder.', 'Aviación General'],
         ['consulta', 'Permisos para editar carga', 'No puedo editar los registros de carga aunque mi jefe dice que debería poder.', 'Carga'],
-        ['sugerencia', 'Notificaciones por correo', 'Que llegue un correo cuando se asigne una operación crítica.', 'Gestión Energética'],
+        ['incidencia', 'No se puede importar el Excel', 'El archivo del itinerario marca error al importarlo.', 'Carga'],
         ['incidencia', 'La imagen del plano no se ve', 'El plano del aeródromo no se despliega en dispositivos móviles.', 'Ingeniería Civil']
       ];
       var plats = ['AIFA Operaciones', 'AIFA Operaciones', 'AIFA Operaciones', 'S.A.G.A.', 'Gestor de Tickets'];
@@ -250,6 +338,56 @@
           guardar(K.t, ts);
         }
       }
+    }
+
+    function sembrarComunidad() {
+      if (leer(K.c, null)) return;
+      var hace = function (dias, horas) { return new Date(Date.now() - (dias * 24 + (horas || 0)) * 36e5).toISOString(); };
+      var pubs = [
+        ['sugerencia', 'Modo oscuro para el turno nocturno', 'Proponemos un modo oscuro para reducir el cansancio visual en el turno de noche.', 'Centro de Control', 'AIFA Operaciones', 'implementada', true, 41, 24],
+        ['sugerencia', 'Filtro por aerolínea en Manifiestos', 'Sería útil filtrar la tabla por aerolínea sin tener que usar el embudo de cada columna.', 'Aviación Comercial', 'AIFA Operaciones', 'en_analisis', false, 18, 6],
+        ['opinion', 'La nueva vista de Conciliación es más clara', 'El rediseño del menú principal facilita encontrar los módulos. Buen trabajo.', 'Ingeniería', 'AIFA Operaciones', 'abierta', false, 9, 3],
+        ['sugerencia', 'Aviso por correo al asignar algo crítico', 'Que llegue un correo cuando se asigne una operación crítica a mi área.', 'Gestión Energética', 'S.A.G.A.', 'aceptada', false, 12, 10],
+        ['opinion', 'En horas pico todo va lento', 'Entre 7 y 9 de la mañana la plataforma tarda en responder; cuesta capturar a tiempo.', 'Aviación General', 'AIFA Operaciones', 'abierta', false, 5, 1],
+        ['sugerencia', 'Atajo para la fecha de ayer', 'Así como Ctrl + ; pone la fecha de hoy, un atajo para la de ayer ahorraría tiempo en el turno nocturno.', 'Conciliación', 'AIFA Operaciones', 'abierta', false, 2, 0]
+      ];
+      var resp = {
+        0: [['u-coord', 'Ya quedó disponible en el menú de usuario. ¡Gracias por la idea!', 20], ['u-ana', 'Lo probé en el turno de noche y se nota mucho.', 19], ['u-luis', 'Funciona también en el celular.', 18]],
+        1: [['u-luis', 'Lo revisamos con el equipo de Manifiestos; parece viable.', 5], ['u-coord', 'Lo pasamos a análisis.', 4]],
+        2: [['u-sofia', '¡Gracias! Se lo compartimos al equipo de diseño.', 2]],
+        3: [['u-coord', 'Aceptada. La incluiremos en la próxima versión.', 8]]
+      };
+      var lista = [], rs = [], rid = 1;
+      pubs.forEach(function (p, i) {
+        var creado = hace(p[8], 3);
+        var r = (resp[i] || []).map(function (x) { return { id: rid++, publicacion_id: i + 1, autor_id: x[0], texto: x[1], creado_en: hace(x[2]) }; });
+        rs = rs.concat(r);
+        lista.push({ id: i + 1, tipo: p[0], asunto: p[1], mensaje: p[2], autor_nombre: ['Laura Hernández', 'Jorge Díaz', 'Patricia López', 'Ricardo Torres', 'Diana Morales', 'Miguel Ángel Ruiz'][i],
+          autor_area: p[3], plataforma: p[4], navegador: 'Chrome · Windows', imagen_path: null, estado: p[5], fijada: p[6], vistas: p[7],
+          creado_en: creado, actualizado_en: r.length ? r[r.length - 1].creado_en : creado });
+      });
+      guardar(K.c, lista); guardar(K.cr, rs); guardar(K.cv, []); guardar(K.cm, []);
+    }
+
+    function nombreCorto(id) { var u = leer(K.u, []).filter(function (x) { return x.id === id; })[0]; return u ? u.nombre.split(' ')[0] : null; }
+    function conv(id, token) {
+      var c = leer(K.cv, []).filter(function (x) { return x.id === id && (token === undefined || x.token === token); })[0];
+      if (!c) throw new Error('Conversación no encontrada.');
+      return c;
+    }
+    function guardarConv(c) { guardar(K.cv, leer(K.cv, []).map(function (x) { return x.id === c.id ? c : x; })); }
+    function agregarMensaje(convId, autor, autorId, texto) {
+      var ms = leer(K.cm, []);
+      var m = { id: ms.reduce(function (a, x) { return Math.max(a, x.id); }, 0) + 1, conversacion_id: convId, autor: autor, autor_id: autorId || null, texto: String(texto).slice(0, 2000), creado_en: ahora() };
+      ms.push(m); guardar(K.cm, ms);
+      var c = conv(convId);
+      c.actualizado_en = m.creado_en;
+      if (autor === 'miembro') { if (c.estado === 'esperando') c.estado = 'activa'; if (!c.atendida_por) c.atendida_por = autorId; }
+      guardarConv(c);
+      return m;
+    }
+    function ticketPorFolio(folio, token) {
+      return leer(K.t, []).filter(function (x) { return x.folio === String(folio || '').trim().toUpperCase() && x.token_publico === token; })[0];
     }
 
     function sinPass(u) { var c = Object.assign({}, u); delete c.pass; return c; }
@@ -319,8 +457,121 @@
       async crearTicketPublico(d, imagen) {
         await espera(400); validar(d);
         var ruta = await guardarImagen('publico', imagen);
-        return insertar(Object.assign({}, d, { imagen_path: ruta, origen: 'publico', asignado_a: null }), null).folio;
+        var t = insertar(Object.assign({}, d, { imagen_path: ruta, origen: 'publico', asignado_a: null }), null);
+        return { id: t.id, folio: t.folio, token: t.token_publico };
       },
+      async crearPublicacionPublica(d, imagen) {
+        await espera(400);
+        if (['sugerencia', 'opinion'].indexOf(d.tipo) < 0) throw new Error('Tipo de publicación no válido.');
+        if (!d.asunto || d.asunto.trim().length < 3) throw new Error('El asunto debe tener al menos 3 caracteres.');
+        if (!d.mensaje || d.mensaje.trim().length < 5) throw new Error('El mensaje debe tener al menos 5 caracteres.');
+        var ruta = await guardarImagen('publico', imagen);
+        var ps = leer(K.c, []), id = ps.reduce(function (m, p) { return Math.max(m, p.id); }, 0) + 1, cuando = ahora();
+        ps.push({ id: id, tipo: d.tipo, asunto: d.asunto.trim(), mensaje: d.mensaje.trim(), autor_nombre: d.autor_nombre.trim(), autor_area: d.autor_area || '',
+          plataforma: d.plataforma || 'Web', navegador: d.navegador || '', imagen_path: ruta, estado: 'abierta', fijada: false, vistas: 0, creado_en: cuando, actualizado_en: cuando });
+        guardar(K.c, ps);
+        return id;
+      },
+      async notaTicketPublico(folio, token, texto, resuelto) {
+        await espera(150);
+        var t = ticketPorFolio(folio, token);
+        if (!t) throw new Error('Folio no válido.');
+        if (texto) log(t.id, null, 'comentario', texto);
+        if (resuelto && (t.estado === 'nuevo' || t.estado === 'asignado')) {
+          log(t.id, null, 'estado', 'Estado: ' + t.estado + ' → resuelto');
+          guardar(K.t, leer(K.t, []).map(function (x) { return x.id === t.id ? Object.assign(x, { estado: 'resuelto', resuelto_en: ahora(), actualizado_en: ahora() }) : x; }));
+        }
+      },
+      async hayColaboradores() { await espera(900); return Date.now() - (+leer(K.pres, 0) || 0) < 25000; },
+      async iniciarConversacion(d) {
+        await espera(300);
+        var t = d.folio ? ticketPorFolio(d.folio, d.token_ticket) : null, cuando = ahora();
+        var c = { id: 'c-' + Math.random().toString(36).slice(2, 10), token: 'k-' + Math.random().toString(36).slice(2, 14), estado: 'esperando',
+          tipo: d.tipo === 'incidencia' ? 'incidencia' : 'consulta', nombre: d.nombre, area: d.area || '', plataforma: d.plataforma || 'Web',
+          asunto: d.asunto || '', resumen: d.resumen || '', ticket_id: t ? t.id : null, atendida_por: null, creado_en: cuando, actualizado_en: cuando, cerrado_en: null };
+        var cs = leer(K.cv, []); cs.push(c); guardar(K.cv, cs);
+        if (d.mensaje_inicial) agregarMensaje(c.id, 'usuario', null, d.mensaje_inicial);
+        return { id: c.id, token: c.token };
+      },
+      async enviarMensajePublico(id, token, texto) {
+        var c = conv(id, token);
+        if (c.estado === 'cerrada') throw new Error('La conversación ya fue cerrada.');
+        if (!String(texto || '').trim()) throw new Error('Escribe un mensaje.');
+        return agregarMensaje(id, 'usuario', null, String(texto).trim()).id;
+      },
+      async leerConversacion(id, token, desde) {
+        var c = conv(id, token), t = c.ticket_id ? leer(K.t, []).filter(function (x) { return x.id === c.ticket_id; })[0] : null;
+        return { estado: c.estado, atiende: c.atendida_por ? nombreCorto(c.atendida_por) : null, folio: t ? t.folio : null,
+          mensajes: leer(K.cm, []).filter(function (m) { return m.conversacion_id === id && m.id > (desde || 0); })
+            .map(function (m) { return { id: m.id, autor: m.autor, texto: m.texto, creado_en: m.creado_en, nombre: m.autor === 'miembro' ? nombreCorto(m.autor_id) : null }; }) };
+      },
+      async cerrarConversacionPublica(id, token) {
+        var c = conv(id, token);
+        if (c.estado === 'cerrada') return;
+        c.estado = 'cerrada'; c.cerrado_en = ahora(); guardarConv(c);
+        agregarMensaje(id, 'sistema', null, 'La persona salió del chat.');
+      },
+      async vincularTicketConversacion(id, token, folio, tokenTicket) {
+        var c = conv(id, token), t = ticketPorFolio(folio, tokenTicket);
+        if (!t) throw new Error('Folio no válido.');
+        c.ticket_id = t.id; guardarConv(c);
+        agregarMensaje(id, 'sistema', null, 'Se generó el ticket ' + t.folio + ' con el resumen del caso.');
+      },
+      async conversaciones() {
+        requiereSesion();
+        return leer(K.cv, []).sort(function (a, b) { return b.actualizado_en > a.actualizado_en ? 1 : -1; });
+      },
+      async mensajes(convId) { requiereSesion(); return leer(K.cm, []).filter(function (m) { return m.conversacion_id === convId; }); },
+      async enviarMensaje(convId, texto, autor) { requiereSesion(); return agregarMensaje(convId, autor || 'miembro', perfilActual.id, texto); },
+      async actualizarConversacion(id, cambios) {
+        requiereSesion();
+        var c = Object.assign(conv(id), cambios, { actualizado_en: ahora() });
+        if (c.estado === 'cerrada' && !c.cerrado_en) c.cerrado_en = ahora();
+        if (c.estado !== 'cerrada') c.cerrado_en = null;
+        if (c.estado === 'activa' && !c.atendida_por) c.atendida_por = perfilActual.id;
+        guardarConv(c);
+        return c;
+      },
+      anunciarDisponible() {
+        var latir = function () { try { localStorage.setItem(K.pres, String(Date.now())); } catch (e) {} };
+        latir();
+        var iv = setInterval(latir, 8000);
+        return function () { clearInterval(iv); };
+      },
+      async publicaciones() {
+        requiereSesion();
+        var rs = leer(K.cr, []);
+        return leer(K.c, []).map(function (p) {
+          return Object.assign({}, p, { respuestas: rs.filter(function (r) { return r.publicacion_id === p.id; }).map(function (r) { return { autor_id: r.autor_id, creado_en: r.creado_en }; }) });
+        }).sort(function (a, b) { return b.creado_en > a.creado_en ? 1 : -1; });
+      },
+      async respuestas(pubId) { requiereSesion(); return leer(K.cr, []).filter(function (r) { return r.publicacion_id === pubId; }); },
+      async responder(pubId, texto) {
+        requiereSesion();
+        var rs = leer(K.cr, []), r = { id: rs.reduce(function (m, x) { return Math.max(m, x.id); }, 0) + 1, publicacion_id: pubId, autor_id: perfilActual.id, texto: texto, creado_en: ahora() };
+        rs.push(r); guardar(K.cr, rs);
+        guardar(K.c, leer(K.c, []).map(function (p) { if (p.id === pubId) p.actualizado_en = r.creado_en; return p; }));
+        return r;
+      },
+      async eliminarRespuesta(id) {
+        requiereSesion();
+        var r = leer(K.cr, []).filter(function (x) { return x.id === id; })[0];
+        if (r && !esCoord() && r.autor_id !== perfilActual.id) throw new Error('Solo puedes borrar tus propias respuestas.');
+        guardar(K.cr, leer(K.cr, []).filter(function (x) { return x.id !== id; }));
+      },
+      async actualizarPublicacion(id, cambios) {
+        requiereSesion(); if (!esCoord()) throw new Error('Solo el coordinador puede cambiar el estado de una publicación.');
+        var res;
+        guardar(K.c, leer(K.c, []).map(function (p) { if (p.id === id) res = Object.assign(p, cambios); return p; }));
+        return res;
+      },
+      async eliminarPublicacion(p) {
+        requiereSesion(); if (!esCoord()) throw new Error('Solo el coordinador puede eliminar publicaciones.');
+        guardar(K.c, leer(K.c, []).filter(function (x) { return x.id !== p.id; }));
+        guardar(K.cr, leer(K.cr, []).filter(function (x) { return x.publicacion_id !== p.id; }));
+        if (p.imagen_path) localStorage.removeItem(K.img + p.imagen_path);
+      },
+      async verPublicacion(id) { guardar(K.c, leer(K.c, []).map(function (p) { if (p.id === id) p.vistas = (p.vistas || 0) + 1; return p; })); },
       async consultarFolio(f) {
         await espera(200);
         var t = leer(K.t, []).filter(function (x) { return x.folio === String(f || '').trim().toUpperCase(); })[0];
@@ -365,7 +616,8 @@
       async comentar(ticketId, texto) { requiereSesion(); log(ticketId, perfilActual.id, 'comentario', texto); },
       async urlImagen(ruta) { return ruta ? localStorage.getItem(K.img + ruta) : null; },
       suscribir(cb) {
-        function f(e) { if (e.key === K.t) cb({}); }
+        var tablas = {}; tablas[K.t] = 'tickets'; tablas[K.cv] = 'conversaciones'; tablas[K.cm] = 'conversacion_mensajes'; tablas[K.c] = 'comunidad'; tablas[K.cr] = 'comunidad_respuestas';
+        function f(e) { if (tablas[e.key]) cb({ tabla: tablas[e.key] }); }
         window.addEventListener('storage', f);
         return function () { window.removeEventListener('storage', f); };
       },
@@ -379,7 +631,11 @@
     var err = function () { return Promise.reject(new Error('No se pudo cargar la conexión con el servidor. Revisa tu red y recarga la página.')); };
     return { modo: 'sin-conexion', login: err, logout: err, sesion: function () { return Promise.resolve(null); }, perfil: function () { return null; },
       perfiles: err, actualizarPerfil: err, crearUsuario: err, cambiarContrasena: err, tickets: err, crearTicketInterno: err, crearTicketPublico: err, consultarFolio: err,
-      actualizarTicket: err, eliminarTicket: err, actividad: err, comentar: err, urlImagen: err, suscribir: function () { return function () {}; } };
+      actualizarTicket: err, eliminarTicket: err, actividad: err, comentar: err, urlImagen: err, suscribir: function () { return function () {}; },
+      crearPublicacionPublica: err, notaTicketPublico: err, hayColaboradores: function () { return Promise.resolve(false); }, iniciarConversacion: err,
+      enviarMensajePublico: err, leerConversacion: err, cerrarConversacionPublica: err, vincularTicketConversacion: err, conversaciones: err, mensajes: err,
+      enviarMensaje: err, actualizarConversacion: err, anunciarDisponible: function () { return function () {}; }, publicaciones: err, respuestas: err,
+      responder: err, eliminarRespuesta: err, actualizarPublicacion: err, eliminarPublicacion: err, verPublicacion: err };
   }
 
   if (!CON_SUPABASE) window.API = backendDemo();
