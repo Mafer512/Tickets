@@ -238,6 +238,17 @@ drop policy if exists actividad_comentar on public.ticket_actividad;
 create policy actividad_comentar on public.ticket_actividad for insert to authenticated
   with check (public.es_miembro() and autor_id = auth.uid() and tipo = 'comentario');
 
+-- Permisos de tabla para la API. Los proyectos nuevos de Supabase ya no
+-- los conceden solos; las políticas RLS de arriba siguen filtrando las
+-- filas. El público (anon) NO recibe acceso a ninguna tabla.
+grant usage on schema public to anon, authenticated;
+grant select, update on public.perfiles to authenticated;
+grant select, insert, update, delete on public.tickets to authenticated;
+grant select, insert on public.ticket_actividad to authenticated;
+grant usage, select on all sequences in schema public to authenticated;
+grant execute on function public.es_miembro() to authenticated;
+grant execute on function public.es_coordinador() to authenticated;
+
 -- ---------------------------------------------------------------------
 -- 5. Formulario público (sin inicio de sesión)
 --    El público NO tiene acceso directo a las tablas: solo a estas dos
