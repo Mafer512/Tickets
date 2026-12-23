@@ -5,7 +5,6 @@
   var params = new URLSearchParams(location.search);
   var embebido = params.get('embed') === '1';
   var imagen = null; // Blob comprimido listo para subir
-  var tarjetaHTML;
 
   var POR_TIPO = {
     sugerencia: { desc: 'Tu idea llega al equipo de soporte, que la revisa y la comenta en su espacio de comunidad.', boton: 'Enviar idea', ic: 'enviar', ph: 'Cuéntanos tu idea: qué mejorarías y por qué' },
@@ -166,13 +165,15 @@
     }
   }
 
+  // Recarga la página para empezar limpio (conserva ?origen=, ?embed=, etc.)
+  function nuevoReporte() { location.reload(); }
+
   function avisarPadre(msg) { if (embebido) window.parent.postMessage(msg, '*'); }
 
   function pantalla(html) {
-    tarjetaHTML = tarjetaHTML || $('#tarjeta').innerHTML;
     $('#tarjeta').innerHTML = '<div class="exito-envio">' + html + '</div>';
     var otro = $('#otro');
-    if (otro) otro.addEventListener('click', function () { $('#tarjeta').innerHTML = tarjetaHTML; imagen = null; construir(); eventos(); });
+    if (otro) otro.addEventListener('click', nuevoReporte);
     var asis = $('#abrir-asistente');
     if (asis) asis.addEventListener('click', function () { Asistente.mostrar(); });
   }
@@ -198,7 +199,6 @@
   }
 
   function mostrarExito(folio, d, conAsistente) {
-    tarjetaHTML = tarjetaHTML || $('#tarjeta').innerHTML;
     $('#tarjeta').innerHTML =
       '<div class="exito-envio">' +
         '<div class="ic-grande">' + icono('exito', 34) + '</div>' +
@@ -215,9 +215,7 @@
     $('#copiar').addEventListener('click', function () {
       navigator.clipboard.writeText(folio).then(function () { S.aviso('Folio copiado', folio); });
     });
-    $('#otro').addEventListener('click', function () {
-      $('#tarjeta').innerHTML = tarjetaHTML; imagen = null; construir(); eventos();
-    });
+    $('#otro').addEventListener('click', nuevoReporte);
     var asis = $('#abrir-asistente');
     if (asis) asis.addEventListener('click', function () { Asistente.mostrar(); });
   }
