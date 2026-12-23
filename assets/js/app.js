@@ -26,6 +26,11 @@
   var ABIERTO = function (t) { return S.ESTADOS[t.estado] && S.ESTADOS[t.estado].abierto; };
   var esCoord = function () { return st.yo && st.yo.rol === 'coordinador'; };
   var nombreDe = function (id) { return id && st.porId[id] ? st.porId[id].nombre : ''; };
+  // Nombre para listas; si está repetido se agrega el usuario para distinguirlos
+  var nombreLista = function (p) {
+    var repetido = st.perfiles.some(function (x) { return x.id !== p.id && x.nombre === p.nombre; });
+    return p.nombre + (repetido && p.usuario ? ' · ' + p.usuario : '');
+  };
   var miembrosActivos = function () { return st.perfiles.filter(function (p) { return p.activo; }); };
 
   /* =================================================================
@@ -295,7 +300,7 @@
       '<select class="select" data-filtro="prioridad" aria-label="Prioridad">' + o('', 'Toda prioridad', f.prioridad) +
         S.ORDEN_PRIORIDADES.slice().reverse().map(function (k) { return o(k, S.PRIORIDADES[k].nombre, f.prioridad); }).join('') + '</select>' +
       (opc.sinAsignado ? '' : '<select class="select" data-filtro="asignado" aria-label="Responsable">' + o('', 'Todos los responsables', f.asignado) + o('__sin', 'Sin asignar', f.asignado) + o(st.yo.id, 'Asignados a mí', f.asignado) +
-        miembrosActivos().filter(function (p) { return p.id !== st.yo.id; }).map(function (p) { return o(p.id, p.nombre, f.asignado); }).join('') + '</select>') +
+        miembrosActivos().filter(function (p) { return p.id !== st.yo.id; }).map(function (p) { return o(p.id, nombreLista(p), f.asignado); }).join('') + '</select>') +
       '<div class="der">' + (opc.der || '') + '</div>' +
       '</div>';
   }
@@ -399,7 +404,7 @@
     var carga = {};
     st.tickets.forEach(function (t) { if (ABIERTO(t) && t.asignado_a) carga[t.asignado_a] = (carga[t.asignado_a] || 0) + 1; });
     return miembrosActivos().map(function (p) {
-      return '<option value="' + p.id + '"' + (sel === p.id ? ' selected' : '') + '>' + esc(p.nombre) + ' (' + (carga[p.id] || 0) + ' abiertos)</option>';
+      return '<option value="' + p.id + '"' + (sel === p.id ? ' selected' : '') + '>' + esc(nombreLista(p)) + ' (' + (carga[p.id] || 0) + ' abiertos)</option>';
     }).join('');
   }
   function horaCorta(d) { return d ? d.toLocaleTimeString('es-MX', { hour: '2-digit', minute: '2-digit', hour12: false, timeZone: CFG.ZONA_HORARIA }) + ' h' : ''; }
@@ -927,7 +932,7 @@
     var filas = st.perfiles.map(function (p) {
       var res = resEnR.filter(function (t) { return t.asignado_a === p.id; }).length;
       var pen = abiertos.filter(function (t) { return t.asignado_a === p.id; }).length;
-      return { etiqueta: p.nombre, res: res, pen: pen };
+      return { etiqueta: nombreLista(p), res: res, pen: pen };
     }).filter(function (f) { return f.res + f.pen > 0; }).sort(function (a, b) { return (b.res + b.pen) - (a.res + a.pen); });
     var segs = function (f) { return [{ nombre: 'Resueltos', valor: f.res, color: colRes }, { nombre: 'Pendientes', valor: f.pen, color: colRec }]; };
     $('#ley-equipo', v).innerHTML = G.leyenda([{ nombre: 'Resueltos', color: colRes }, { nombre: 'Pendientes', color: colRec }]);
@@ -1010,7 +1015,7 @@
         var m = metricasPersona(p.id, desde);
         var tot = m.resEnR.length + m.pend.length;
         return '<article class="card miembro" data-persona="' + p.id + '" tabindex="0"' + (p.activo ? '' : ' style="opacity:.6"') + '>' +
-          '<div class="cab">' + S.avatar(p.nombre, 'lg') + '<div style="flex:1;min-width:0"><b>' + esc(p.nombre) + '</b><small>' + (p.rol === 'coordinador' ? 'Coordinador' : 'Agente') + (p.activo ? '' : ' · inactivo') + '</small></div>' +
+          '<div class="cab">' + S.avatar(p.nombre, 'lg') + '<div style="flex:1;min-width:0"><b>' + esc(p.nombre) + '</b><small>' + (p.usuario ? '<span class="mono">' + esc(p.usuario) + '</span> · ' : '') + (p.rol === 'coordinador' ? 'Coordinador' : 'Agente') + (p.activo ? '' : ' · inactivo') + '</small></div>' +
           (esCoord() ? '<button class="btn btn-terciario btn-icono btn-sm" data-editar-persona="' + p.id + '" aria-label="Administrar ' + esc(p.nombre) + '">' + icono('ajustes', 18) + '</button>' : '') + '</div>' +
           '<div class="nums"><div><b>' + m.asigEnR.length + '</b><small>Asignados</small></div><div><b>' + m.resEnR.length + '</b><small>Resueltos</small></div><div><b>' + m.pend.length + '</b><small>Pendientes</small></div></div>' +
           '<div style="display:flex;align-items:center;gap:8px"><div class="barra-progreso" style="flex:1"><i style="width:' + S.pct(m.resEnR.length, tot) + '%"></i></div><span class="nota">' + S.pct(m.resEnR.length, tot) + ' % resuelto</span></div>' +
@@ -1046,7 +1051,7 @@
     var m = modal('<div class="modal-head"><h3>' + icono('equipo', 20) + ' Nuevo integrante</h3><button class="btn btn-terciario btn-icono btn-sm" data-cerrar aria-label="Cerrar">' + icono('cerrar', 20) + '</button></div>' +
       '<form id="f-integrante"><div class="modal-body">' +
         '<div class="campo"><label for="ni-nombre">Nombre completo</label><input class="input" id="ni-nombre" maxlength="100" required autofocus>' +
-          '<small class="nota">Con este nombre inicia sesión después de su primer acceso.</small></div>' +
+          '<small class="nota">Nombres y apellidos. De aquí sale su usuario, por ejemplo j.ramirez.</small></div>' +
         '<div class="campo"><label for="ni-email">Correo</label><input class="input" id="ni-email" type="' + (dominio ? 'text' : 'email') + '" maxlength="120" required autocomplete="off" spellcheck="false" placeholder="' + (dominio ? 'usuario' : 'nombre@dominio.com') + '">' +
           '<small class="nota">Con este correo inicia sesión la primera vez.</small></div>' +
         '<div class="fila"><div class="campo"><label for="ni-area">Área</label><input class="input" id="ni-area" maxlength="100" value="' + esc(st.yo.area || '') + '"></div>' +
@@ -1061,8 +1066,9 @@
       var d = { nombre: $('#ni-nombre', m).value.trim(), email: $('#ni-email', m).value.trim(), area: $('#ni-area', m).value.trim(), rol: $('#ni-rol', m).value, password: $('#ni-pass', m).value };
       btn.disabled = true;
       try {
-        await API.crearUsuario(d);
+        var nuevoId = await API.crearUsuario(d);
         await cargarDatos();
+        d.usuario = (st.porId[nuevoId] || {}).usuario;
         m.cerrar(); pintarVistaBase(true);
         modalCredenciales(d);
       } catch (ex) { S.aviso('No se pudo crear el integrante', ex.message, 'critico'); btn.disabled = false; }
@@ -1070,7 +1076,7 @@
   }
 
   function modalCredenciales(d) {
-    var texto = 'Gestor de Tickets S.A.G.A.\n' + location.href.split('#')[0].replace(/app\.html.*$/, '') + '\nPrimer acceso, con tu correo: ' + d.email + '\nDespués, con tu nombre completo: ' + d.nombre + '\nContraseña: ' + d.password;
+    var texto = 'Gestor de Tickets S.A.G.A.\n' + location.href.split('#')[0].replace(/app\.html.*$/, '') + '\nPrimer acceso, con tu correo: ' + d.email + (d.usuario ? '\nDespués, con tu usuario: ' + d.usuario : '') + '\nContraseña: ' + d.password;
     var m = modal('<div class="modal-head"><h3>' + icono('exito', 20) + ' Integrante creado</h3><button class="btn btn-terciario btn-icono btn-sm" data-cerrar aria-label="Cerrar">' + icono('cerrar', 20) + '</button></div>' +
       '<div class="modal-body">' +
         '<p style="margin:0"><b>' + esc(d.nombre) + '</b> ya puede iniciar sesión como ' + (d.rol === 'coordinador' ? 'coordinador' : 'agente') + '. Estos son sus datos de acceso:</p>' +
@@ -1086,8 +1092,9 @@
     var p = st.porId[id];
     var m = modal('<div class="modal-head"><h3>Administrar integrante</h3><button class="btn btn-terciario btn-icono btn-sm" data-cerrar aria-label="Cerrar">' + icono('cerrar', 20) + '</button></div>' +
       '<form id="f-persona"><div class="modal-body">' +
-        '<div class="campo"><label for="pp-nombre">Nombre</label><input class="input" id="pp-nombre" value="' + esc(p.nombre) + '" maxlength="100" required autofocus>' +
-          '<small class="nota">Con este nombre se inicia sesión.</small></div>' +
+        '<div class="campo"><label for="pp-nombre">Nombre</label><input class="input" id="pp-nombre" value="' + esc(p.nombre) + '" maxlength="100" required autofocus></div>' +
+        (p.usuario === undefined ? '' : '<div class="campo"><label for="pp-usuario">Usuario</label><input class="input mono" id="pp-usuario" value="' + esc(p.usuario) + '" maxlength="60" autocomplete="off" autocapitalize="none" spellcheck="false">' +
+          '<small class="nota">Con él inicia sesión. Déjalo vacío para generarlo a partir del nombre.</small></div>') +
         '<div class="campo"><label for="pp-area">Área</label><input class="input" id="pp-area" value="' + esc(p.area || '') + '" maxlength="100"></div>' +
         '<div class="fila"><div class="campo"><label for="pp-rol">Rol</label><select class="select" id="pp-rol"><option value="agente"' + (p.rol === 'agente' ? ' selected' : '') + '>Agente</option><option value="coordinador"' + (p.rol === 'coordinador' ? ' selected' : '') + '>Coordinador</option></select></div>' +
         '<div class="campo"><label for="pp-act">Estado</label><select class="select" id="pp-act"><option value="1"' + (p.activo ? ' selected' : '') + '>Activo</option><option value="0"' + (!p.activo ? ' selected' : '') + '>Inactivo (sin acceso)</option></select></div></div>' +
@@ -1105,12 +1112,14 @@
       try {
         await API.cambiarContrasena(id, clave);
         m.cerrar();
-        modalCredenciales({ nombre: p.nombre, email: p.email, rol: p.rol, password: clave });
+        modalCredenciales({ nombre: p.nombre, email: p.email, usuario: p.usuario, rol: p.rol, password: clave });
       } catch (ex) { S.aviso('No se pudo cambiar la contraseña', ex.message, 'critico'); b.disabled = false; }
     });
     $('#f-persona', m).addEventListener('submit', async function (e) {
       e.preventDefault();
       var c = { nombre: $('#pp-nombre', m).value.trim(), area: $('#pp-area', m).value.trim(), rol: $('#pp-rol', m).value, activo: $('#pp-act', m).value === '1' };
+      var usr = $('#pp-usuario', m);
+      if (usr && usr.value.trim() !== p.usuario) c.usuario = usr.value.trim();
       if (id === st.yo.id && (c.rol !== 'coordinador' || !c.activo) && !confirm('Vas a quitarte el rol de coordinador o desactivarte. ¿Continuar?')) return;
       try {
         await API.actualizarPerfil(id, c);
@@ -1124,9 +1133,8 @@
     var p = st.yo;
     var m = modal('<div class="modal-head"><h3>Mi perfil</h3><button class="btn btn-terciario btn-icono btn-sm" data-cerrar aria-label="Cerrar">' + icono('cerrar', 20) + '</button></div>' +
       '<form id="f-yo"><div class="modal-body">' +
-        '<div style="display:flex;align-items:center;gap:12px">' + S.avatar(p.nombre, 'lg') + '<div><b>' + esc(p.nombre) + '</b><div class="nota">' + esc(p.email) + ' · ' + (p.rol === 'coordinador' ? 'Coordinador' : 'Agente') + '</div></div></div>' +
-        '<div class="campo"><label for="yo-nombre">Nombre</label><input class="input" id="yo-nombre" value="' + esc(p.nombre) + '" maxlength="100" required autofocus>' +
-          '<small class="nota">Con este nombre inicias sesión.</small></div>' +
+        '<div style="display:flex;align-items:center;gap:12px">' + S.avatar(p.nombre, 'lg') + '<div><b>' + esc(p.nombre) + '</b><div class="nota">' + (p.usuario ? 'Usuario: <span class="mono">' + esc(p.usuario) + '</span> · ' : '') + esc(p.email) + ' · ' + (p.rol === 'coordinador' ? 'Coordinador' : 'Agente') + '</div></div></div>' +
+        '<div class="campo"><label for="yo-nombre">Nombre</label><input class="input" id="yo-nombre" value="' + esc(p.nombre) + '" maxlength="100" required autofocus></div>' +
         '<div class="campo"><label for="yo-area">Área</label><input class="input" id="yo-area" value="' + esc(p.area || '') + '" maxlength="100"></div>' +
       '</div><div class="modal-foot"><button type="button" class="btn btn-terciario" data-cerrar>Cancelar</button><button class="btn btn-primario" type="submit">' + icono('guardar', 18) + 'Guardar</button></div></form>', { ancho: 460 });
     $('#f-yo', m).addEventListener('submit', async function (e) {

@@ -32,7 +32,7 @@ En el gestor, al comentar un ticket se marca **Visible para el solicitante** par
 | Página | Acceso | Para qué |
 |---|---|---|
 | `reportar.html` | Público, sin login | Formulario y asistente. Es la página a la que apunta el botón «Sugerencias» de AIFA Operaciones. |
-| `index.html` | Público | Inicio de sesión del equipo, con correo la primera vez y después con el **nombre completo**. |
+| `index.html` | Público | Inicio de sesión del equipo, con correo la primera vez y después con su **usuario**. |
 | `app.html` | Solo integrantes con sesión | Tablero, lista, detalle, asignación, **chats en vivo**, **comunidad**, estadísticas y desempeño. |
 
 ### Qué registra cada ticket
@@ -45,7 +45,18 @@ Categoría (incidencia o consulta), prioridad (baja, media, alta, crítica), asu
 Las reglas se aplican en la base de datos (RLS y triggers de `supabase/schema.sql`), no solo en la interfaz.
 
 ### Inicio de sesión
-La **primera vez** cada integrante entra con su **correo** y contraseña. A partir de ahí puede entrar con su **nombre completo**, tal como aparece en **Equipo** (el correo sigue funcionando); no importan mayúsculas, acentos ni espacios de más. No puede haber dos integrantes con el mismo nombre, y si se cambia el nombre, cambia también el acceso. Si la base ya existía, basta con ejecutar `supabase/acceso-por-nombre.sql`.
+La **primera vez** cada integrante entra con su **correo** y contraseña. A partir de ahí puede entrar con su **usuario** (el correo y el nombre completo, si no está repetido, siguen funcionando).
+
+El usuario se genera solo: inicial del primer nombre, punto y primer apellido, sin acentos. No puede haber dos iguales; si está ocupado se usa la siguiente opción:
+
+| Orden | Regla | Juan André Ramírez Ortiz |
+|---|---|---|
+| 1 | Inicial del primer nombre | `j.ramirez` |
+| 2 | Iniciales de todos los nombres | `ja.ramirez` |
+| 3 | Más letras del primer nombre | `ju.ramirez`, `jua.ramirez`… |
+| 4 | Número | `j.ramirez2` |
+
+Con tres palabras o más, las dos últimas se toman como apellidos. Si alguien tiene dos nombres y un solo apellido, el coordinador corrige el usuario en **Equipo › ajustes del integrante**. Cambiar el nombre no cambia el usuario. Si la base ya existía, basta con ejecutar `supabase/usuarios.sql`.
 
 ### Atención
 - **Chats en vivo**: conversaciones en espera (con alarma sonora, aviso y número rojo en el menú), en curso y cerradas. Muestra el resumen que preparó el asistente; desde ahí se toma el chat, se crea un ticket con la conversación o se cierra. El botón *Avisarme aunque esté en otra pestaña* activa las notificaciones del navegador.
@@ -56,7 +67,7 @@ La **primera vez** cada integrante entra con su **correo** y contraseña. A part
 - **Mi desempeño / Equipo**: gráficas personales de cada integrante (asignados, resueltos, pendientes, avance y tiempo promedio).
 
 ## Modo demostración
-Si `assets/js/config.js` no tiene datos de Supabase, todo funciona en **modo demostración** con datos de ejemplo guardados en el navegador. Contraseña `demo123` para `Mariana Fernández` (coordinadora), `Ana García`, `Luis Martínez` y `Sofía Ramírez`.
+Si `assets/js/config.js` no tiene datos de Supabase, todo funciona en **modo demostración** con datos de ejemplo guardados en el navegador. Contraseña `demo123` para `m.fernandez` (coordinadora), `a.garcia`, `l.martinez` y `s.ramirez`.
 
 ## Puesta en marcha (producción)
 
@@ -113,5 +124,5 @@ assets/js/asistente.js        asistente por botones y chat en vivo (lado públic
 assets/js/asistente-datos.js  base de conocimiento tomada de la guía de usuario
 assets/img/           logotipos AIFA, emblema GSD y greca
 supabase/schema.sql   base de datos, seguridad y almacenamiento
-supabase/acceso-por-nombre.sql  solo el acceso por nombre, para bases ya creadas
+supabase/usuarios.sql usuarios y acceso, para bases ya creadas
 ```

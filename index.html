@@ -20,12 +20,12 @@
         <p>Acceso exclusivo para el equipo de soporte.</p>
         <div class="error-acceso" id="error" role="alert"></div>
         <div class="campo">
-          <label for="usuario">Nombre completo o correo</label>
+          <label for="usuario">Usuario o correo</label>
           <div class="input-icono">
             <span id="ic-usuario"></span>
-            <input class="input" id="usuario" name="usuario" autocomplete="username" spellcheck="false" required placeholder="Tu nombre completo" aria-describedby="ayuda-usuario">
+            <input class="input" id="usuario" name="usuario" autocomplete="username" spellcheck="false" required placeholder="j.ramirez" aria-describedby="ayuda-usuario">
           </div>
-          <small class="nota" id="ayuda-usuario">¿Es tu primera vez? Entra con tu correo. Después podrás usar tu nombre completo.</small>
+          <small class="nota" id="ayuda-usuario">¿Es tu primera vez? Entra con tu correo. Después podrás usar tu usuario: inicial del nombre, punto y primer apellido.</small>
         </div>
         <div class="campo">
           <label for="pass">Contraseña</label>
@@ -59,7 +59,7 @@
     var d = $('#demo-info');
     d.classList.remove('oculto');
     d.innerHTML = '<b>Modo demostración</b> (sin servidor configurado). Contraseña de todos: <code>demo123</code><br>' +
-      'Coordinador: <code>Mariana Fernández</code> · Agentes: <code>Ana García</code>, <code>Luis Martínez</code>, <code>Sofía Ramírez</code>';
+      'Coordinador: <code>m.fernandez</code> · Agentes: <code>a.garcia</code>, <code>l.martinez</code>, <code>s.ramirez</code>';
   }
 
   API.sesion().then(function (p) { if (p) location.replace('app.html'); });
@@ -68,7 +68,7 @@
     e.preventDefault();
     var u = $('#usuario').value.trim(), p = $('#pass').value, err = $('#error'), btn = $('#btn-entrar');
     err.classList.remove('visible');
-    if (!u || !p) { err.innerHTML = icono('advertencia', 18) + '<span>Escribe tu nombre completo o correo y tu contraseña.</span>'; err.classList.add('visible'); return; }
+    if (!u || !p) { err.innerHTML = icono('advertencia', 18) + '<span>Escribe tu usuario o correo y tu contraseña.</span>'; err.classList.add('visible'); return; }
     btn.disabled = true; btn.innerHTML = icono('actualizar', 18, 'spin') + 'Verificando…';
     try {
       await API.login(u, p);
