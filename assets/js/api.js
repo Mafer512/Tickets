@@ -11,6 +11,11 @@
     if (u && u.indexOf('@') < 0 && CFG.DOMINIO_USUARIOS) u += CFG.DOMINIO_USUARIOS.charAt(0) === '@' ? CFG.DOMINIO_USUARIOS : '@' + CFG.DOMINIO_USUARIOS;
     return u;
   }
+  // Misma regla que public.nombre_de_acceso en supabase/schema.sql
+  function nombreDeAcceso(n) {
+    return String(n || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/\s+/g, ' ').trim();
+  }
+  var ERROR_NOMBRE = 'Nombre o contraseña incorrectos. Si es la primera vez que entras, usa tu correo.';
   function nombreArchivo(blob) {
     var ext = (blob.type.split('/')[1] || 'png').replace('jpeg', 'jpg');
     var id = (window.crypto && crypto.randomUUID) ? crypto.randomUUID() : Date.now() + '-' + Math.random().toString(36).slice(2);
@@ -18,7 +23,7 @@
   }
   function errorLegible(e) {
     var m = (e && (e.message || e.error_description || e.msg)) || String(e);
-    if (/Invalid login credentials/i.test(m)) return 'Usuario o contraseña incorrectos.';
+    if (/Invalid login credentials/i.test(m)) return 'Correo o contraseña incorrectos.';
     if (/Email not confirmed/i.test(m)) return 'El correo de este usuario aún no está confirmado.';
     if (/Failed to fetch|NetworkError/i.test(m)) return 'No hay conexión con el servidor. Revisa tu red e intenta de nuevo.';
     if (/row-level security|permission denied/i.test(m)) return 'No tienes permiso para realizar esta acción.';
@@ -61,7 +66,12 @@
     return {
       modo: 'supabase',
       async login(usuario, pass) {
-        var r = await sb.auth.signInWithPassword({ email: normalizarUsuario(usuario), password: pass });
+        // Primer acceso con correo; después también con el nombre completo
+        var conCorreo = String(usuario || '').indexOf('@') >= 0;
+        var correo = conCorreo ? normalizarUsuario(usuario) : chk(await sb.rpc('correo_de_acceso', { p_nombre: usuario }));
+        if (!correo) throw new Error(ERROR_NOMBRE);
+        var r = await sb.auth.signInWithPassword({ email: correo, password: pass });
+        if (r.error && !conCorreo && /Invalid login credentials/i.test(r.error.message)) throw new Error(ERROR_NOMBRE);
         if (r.error) throw new Error(errorLegible(r.error));
         return cargarPerfil(r.data.user.id);
       },
@@ -422,16 +432,25 @@
       return leer(K.t, []).filter(function (x) { return x.folio === String(folio || '').trim().toUpperCase() && x.token_publico === token; })[0];
     }
 
+    function validarNombre(us, nombre, id) {
+      var n = nombreDeAcceso(nombre);
+      if (n.length < 2) throw new Error('Escribe el nombre del integrante.');
+      if (us.some(function (u) { return u.id !== id && nombreDeAcceso(u.nombre) === n; })) throw new Error('Ya existe un integrante con ese nombre. Agrega un apellido para distinguirlo.');
+    }
+
     function sinPass(u) { var c = Object.assign({}, u); delete c.pass; return c; }
 
     return {
       modo: 'demo',
       async login(usuario, pass) {
         await espera(300);
-        var u = String(usuario || '').trim().toLowerCase().split('@')[0];
-        var x = leer(K.u, []).filter(function (p) { return p.email === u; })[0];
-        if (!x || x.pass !== pass) throw new Error('Usuario o contraseña incorrectos.');
+        var conCorreo = String(usuario || '').indexOf('@') >= 0;
+        var n = conCorreo ? String(usuario).trim().toLowerCase().split('@')[0] : nombreDeAcceso(usuario);
+        var us = leer(K.u, []);
+        var x = us.filter(function (p) { return conCorreo ? p.email === n : nombreDeAcceso(p.nombre) === n && !p.primer_acceso; })[0];
+        if (!x || x.pass !== pass) throw new Error(conCorreo ? 'Correo o contraseña incorrectos.' : ERROR_NOMBRE);
         if (!x.activo) throw new Error('Tu usuario está desactivado. Contacta al coordinador.');
+        if (x.primer_acceso) { delete x.primer_acceso; guardar(K.u, us); }
         perfilActual = sinPass(x);
         try { sessionStorage.setItem(K.s, x.id); } catch (e) {}
         return perfilActual;
@@ -449,6 +468,7 @@
         requiereSesion();
         if (!esCoord() && (id !== perfilActual.id || 'rol' in cambios || 'activo' in cambios)) throw new Error('Solo el coordinador puede cambiar roles o activar/desactivar usuarios.');
         var us = leer(K.u, []), res;
+        if ('nombre' in cambios) validarNombre(us, cambios.nombre, id);
         us = us.map(function (u) { if (u.id === id) { res = Object.assign(u, cambios); } return u; });
         guardar(K.u, us);
         if (id === perfilActual.id) perfilActual = sinPass(res);
@@ -460,11 +480,11 @@
         var email = String(d.email || '').trim().toLowerCase().split('@')[0];
         if (!email) throw new Error('El correo no es válido.');
         if (String(d.password || '').length < 8) throw new Error('La contraseña debe tener al menos 8 caracteres.');
-        if (String(d.nombre || '').trim().length < 2) throw new Error('Escribe el nombre del integrante.');
         var us = leer(K.u, []);
+        validarNombre(us, d.nombre, null);
         if (us.some(function (u) { return u.email === email; })) throw new Error('Ya existe un usuario con ese correo.');
         var id = 'u-' + Date.now().toString(36);
-        us.push({ id: id, email: email, nombre: d.nombre.trim(), area: (d.area || '').trim(), rol: d.rol || 'agente', activo: true, pass: d.password, creado_en: ahora() });
+        us.push({ id: id, email: email, nombre: d.nombre.trim(), area: (d.area || '').trim(), rol: d.rol || 'agente', activo: true, primer_acceso: true, pass: d.password, creado_en: ahora() });
         guardar(K.u, us);
         return id;
       },

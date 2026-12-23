@@ -13,8 +13,9 @@ window.SAGA_CONFIG = {
   SUPABASE_URL: 'https://yldljhbtupiqawqkfzcj.supabase.co',
   SUPABASE_ANON_KEY: 'sb_publishable_F4O1qdLwGSJ-qzbLqzWBJg_7AhKOtjF',
 
-  // Si alguien escribe solo su usuario (sin @), se le agrega este dominio.
-  // Ej.: con '@aifa.gob.mx', el usuario "mgarcia" entra como mgarcia@aifa.gob.mx
+  // Al dar de alta un integrante: si se escribe el correo sin @, se le agrega
+  // este dominio. Para iniciar sesión el correo se escribe completo.
+  // Ej.: con '@aifa.gob.mx', "mgarcia" se guarda como mgarcia@aifa.gob.mx
   DOMINIO_USUARIOS: '',
 
   // Bucket privado de Supabase Storage para las capturas.

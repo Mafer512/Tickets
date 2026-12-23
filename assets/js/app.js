@@ -1045,9 +1045,10 @@
     var dominio = window.SAGA_CONFIG.DOMINIO_USUARIOS;
     var m = modal('<div class="modal-head"><h3>' + icono('equipo', 20) + ' Nuevo integrante</h3><button class="btn btn-terciario btn-icono btn-sm" data-cerrar aria-label="Cerrar">' + icono('cerrar', 20) + '</button></div>' +
       '<form id="f-integrante"><div class="modal-body">' +
-        '<div class="campo"><label for="ni-nombre">Nombre completo</label><input class="input" id="ni-nombre" maxlength="100" required autofocus></div>' +
+        '<div class="campo"><label for="ni-nombre">Nombre completo</label><input class="input" id="ni-nombre" maxlength="100" required autofocus>' +
+          '<small class="nota">Con este nombre inicia sesión después de su primer acceso.</small></div>' +
         '<div class="campo"><label for="ni-email">Correo</label><input class="input" id="ni-email" type="' + (dominio ? 'text' : 'email') + '" maxlength="120" required autocomplete="off" spellcheck="false" placeholder="' + (dominio ? 'usuario' : 'nombre@dominio.com') + '">' +
-          '<small class="nota">Con este correo y la contraseña inicia sesión.</small></div>' +
+          '<small class="nota">Con este correo inicia sesión la primera vez.</small></div>' +
         '<div class="fila"><div class="campo"><label for="ni-area">Área</label><input class="input" id="ni-area" maxlength="100" value="' + esc(st.yo.area || '') + '"></div>' +
         '<div class="campo"><label for="ni-rol">Rol</label><select class="select" id="ni-rol"><option value="agente">Agente</option><option value="coordinador">Coordinador</option></select></div></div>' +
         campoClave('ni-pass', 'Contraseña inicial', 'Mínimo 8 caracteres. Compártela en persona o por un canal seguro.') +
@@ -1069,7 +1070,7 @@
   }
 
   function modalCredenciales(d) {
-    var texto = 'Gestor de Tickets S.A.G.A.\n' + location.href.split('#')[0].replace(/app\.html.*$/, '') + '\nUsuario: ' + d.email + '\nContraseña: ' + d.password;
+    var texto = 'Gestor de Tickets S.A.G.A.\n' + location.href.split('#')[0].replace(/app\.html.*$/, '') + '\nPrimer acceso, con tu correo: ' + d.email + '\nDespués, con tu nombre completo: ' + d.nombre + '\nContraseña: ' + d.password;
     var m = modal('<div class="modal-head"><h3>' + icono('exito', 20) + ' Integrante creado</h3><button class="btn btn-terciario btn-icono btn-sm" data-cerrar aria-label="Cerrar">' + icono('cerrar', 20) + '</button></div>' +
       '<div class="modal-body">' +
         '<p style="margin:0"><b>' + esc(d.nombre) + '</b> ya puede iniciar sesión como ' + (d.rol === 'coordinador' ? 'coordinador' : 'agente') + '. Estos son sus datos de acceso:</p>' +
@@ -1085,11 +1086,12 @@
     var p = st.porId[id];
     var m = modal('<div class="modal-head"><h3>Administrar integrante</h3><button class="btn btn-terciario btn-icono btn-sm" data-cerrar aria-label="Cerrar">' + icono('cerrar', 20) + '</button></div>' +
       '<form id="f-persona"><div class="modal-body">' +
-        '<div class="campo"><label for="pp-nombre">Nombre</label><input class="input" id="pp-nombre" value="' + esc(p.nombre) + '" maxlength="100" autofocus></div>' +
+        '<div class="campo"><label for="pp-nombre">Nombre</label><input class="input" id="pp-nombre" value="' + esc(p.nombre) + '" maxlength="100" required autofocus>' +
+          '<small class="nota">Con este nombre se inicia sesión.</small></div>' +
         '<div class="campo"><label for="pp-area">Área</label><input class="input" id="pp-area" value="' + esc(p.area || '') + '" maxlength="100"></div>' +
         '<div class="fila"><div class="campo"><label for="pp-rol">Rol</label><select class="select" id="pp-rol"><option value="agente"' + (p.rol === 'agente' ? ' selected' : '') + '>Agente</option><option value="coordinador"' + (p.rol === 'coordinador' ? ' selected' : '') + '>Coordinador</option></select></div>' +
         '<div class="campo"><label for="pp-act">Estado</label><select class="select" id="pp-act"><option value="1"' + (p.activo ? ' selected' : '') + '>Activo</option><option value="0"' + (!p.activo ? ' selected' : '') + '>Inactivo (sin acceso)</option></select></div></div>' +
-        '<p class="nota" style="margin:0">Usuario: <span class="mono">' + esc(p.email) + '</span></p>' +
+        '<p class="nota" style="margin:0">Correo: <span class="mono">' + esc(p.email) + '</span></p>' +
         '<details id="pp-clave-box"><summary style="cursor:pointer;font-weight:600">' + icono('llave', 16) + ' Asignar nueva contraseña</summary>' +
           '<div style="display:grid;gap:12px;margin-top:12px">' + campoClave('pp-clave', 'Nueva contraseña', 'Se aplica al instante. Compártela por un canal seguro.') +
           '<div><button type="button" class="btn btn-secundario" id="pp-clave-ok">' + icono('candado', 18) + 'Cambiar contraseña</button></div></div></details>' +
@@ -1123,7 +1125,8 @@
     var m = modal('<div class="modal-head"><h3>Mi perfil</h3><button class="btn btn-terciario btn-icono btn-sm" data-cerrar aria-label="Cerrar">' + icono('cerrar', 20) + '</button></div>' +
       '<form id="f-yo"><div class="modal-body">' +
         '<div style="display:flex;align-items:center;gap:12px">' + S.avatar(p.nombre, 'lg') + '<div><b>' + esc(p.nombre) + '</b><div class="nota">' + esc(p.email) + ' · ' + (p.rol === 'coordinador' ? 'Coordinador' : 'Agente') + '</div></div></div>' +
-        '<div class="campo"><label for="yo-nombre">Nombre</label><input class="input" id="yo-nombre" value="' + esc(p.nombre) + '" maxlength="100" autofocus></div>' +
+        '<div class="campo"><label for="yo-nombre">Nombre</label><input class="input" id="yo-nombre" value="' + esc(p.nombre) + '" maxlength="100" required autofocus>' +
+          '<small class="nota">Con este nombre inicias sesión.</small></div>' +
         '<div class="campo"><label for="yo-area">Área</label><input class="input" id="yo-area" value="' + esc(p.area || '') + '" maxlength="100"></div>' +
       '</div><div class="modal-foot"><button type="button" class="btn btn-terciario" data-cerrar>Cancelar</button><button class="btn btn-primario" type="submit">' + icono('guardar', 18) + 'Guardar</button></div></form>', { ancho: 460 });
     $('#f-yo', m).addEventListener('submit', async function (e) {
