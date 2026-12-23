@@ -53,6 +53,7 @@
     // Respaldo del tiempo real: revisa cada 15 s si cambió la lista de chats
     setInterval(async function () {
       if (st.errAtencion) return;
+      await API.cerrarChatsInactivos().catch(function () {});
       var cs = await API.conversaciones().catch(function () { return null; });
       if (!cs) return;
       var firma = function (l) { return l.map(function (c) { return c.id + c.estado + c.actualizado_en; }).join('|'); };
@@ -1107,7 +1108,7 @@
         var abajo = cont.scrollHeight - cont.scrollTop - cont.clientHeight < 80 || ultimoId === 0;
         if (ultimoId === 0) cont.innerHTML = '';
         cont.insertAdjacentHTML('beforeend', nuevos.map(burbuja).join(''));
-        mensajes = ms; ultimoId = ms[ms.length - 1].id;
+        mensajes = ms; ultimoId = ms[ms.length - 1].id; pintarInact();
         if (abajo) cont.scrollTop = cont.scrollHeight;
       } catch (e) { S.aviso('No se pudieron cargar los mensajes', e.message, 'critico'); }
     }
@@ -1120,6 +1121,7 @@
       p.innerHTML = '<header class="ch-cab" id="ch-cab"></header>' +
         (sel.resumen ? '<details class="ch-resumen"' + (sel.estado === 'esperando' ? ' open' : '') + '><summary>' + icono('bitacora', 16) + 'Resumen que preparó el asistente</summary><pre>' + esc(sel.resumen) + '</pre></details>' : '') +
         '<div class="ch-msgs" id="ch-msgs" role="log" aria-live="polite"><div class="cargando" style="padding:16px">' + icono('actualizar', 18, 'spin') + '</div></div>' +
+        '<div class="ch-inact" id="ch-inact" aria-live="polite"></div>' +
         '<form class="ch-form" id="ch-form"><label class="sr" for="ch-txt">Mensaje</label><textarea class="textarea" id="ch-txt" rows="2" maxlength="2000"></textarea>' +
         '<button class="btn btn-primario" type="submit" aria-label="Enviar">' + icono('enviar', 18) + '<span>Enviar</span></button></form>';
       pintarCab();
@@ -1154,6 +1156,28 @@
       });
       cargarMensajes().then(function () { if (sel.estado !== 'cerrada') ta.focus(); });
     }
+    // Aviso del tiempo que le queda a la persona para contestar (el equipo no tiene límite)
+    var ultIntento = 0;
+    function pintarInact() {
+      var el = $('#ch-inact', v); if (!el || !sel) return;
+      var ult = mensajes.filter(function (m) { return m.autor !== 'sistema'; }).pop();
+      if (sel.estado !== 'activa' || !ult) { el.innerHTML = ''; el.className = 'ch-inact'; return; }
+      var quien = esc(sel.nombre.split(' ')[0]);
+      if (ult.autor === 'usuario') { el.className = 'ch-inact'; el.innerHTML = icono('reloj', 14) + quien + ' espera tu respuesta. Tú no tienes límite de tiempo.'; return; }
+      var resta = (CFG.CHAT_INACTIVIDAD_MIN || 5) * 60000 - (Date.now() - new Date(ult.creado_en).getTime());
+      if (resta > 0) {
+        var s = Math.ceil(resta / 1000);
+        el.className = 'ch-inact' + (s <= 60 ? ' urgente' : '');
+        el.innerHTML = icono('reloj', 14) + 'Esperando a ' + quien + '. Si no contesta en <b>' + Math.floor(s / 60) + ':' + ('0' + s % 60).slice(-2) + '</b>, el chat se cerrará por inactividad.';
+      } else {
+        el.className = 'ch-inact urgente'; el.innerHTML = icono('reloj', 14) + 'Cerrando por inactividad…';
+        if (Date.now() - ultIntento > 20000) {
+          ultIntento = Date.now();
+          API.cerrarChatsInactivos().catch(function () {}).then(function () { return refrescarConv(); }).then(cargarMensajes);
+        }
+      }
+    }
+
     async function refrescarConv() {
       var cs = await API.conversaciones().catch(function () { return null; });
       if (cs) st.convs = cs;
@@ -1167,11 +1191,12 @@
     if (idSel && !sel) S.aviso('Conversación no encontrada', 'Puede que se haya eliminado.', 'aviso');
     // Respaldo por si se pierde el canal en tiempo real
     if (sel) tPoll = setInterval(function () { if (!document.hidden) { cargarMensajes(); } }, 5000);
+    var tInact = sel ? setInterval(pintarInact, 1000) : null;
     v._refrescar = function (tablas) {
       if (sel) sel = st.convs.filter(function (c) { return c.id === sel.id; })[0] || sel;
       pintarLista(); if (sel) { pintarCab(); if (!tablas || tablas.conversacion_mensajes || tablas.conversaciones || API.modo === 'demo') cargarMensajes(); }
     };
-    v._salir = function () { clearInterval(tPoll); };
+    v._salir = function () { clearInterval(tPoll); clearInterval(tInact); };
   }
 
   function modalTicketDesdeChat(c, mensajes, alTerminar) {

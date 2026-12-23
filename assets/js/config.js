@@ -25,5 +25,10 @@ window.SAGA_CONFIG = {
   PLATAFORMAS: ['AIFA Operaciones', 'S.A.G.A.', 'Gestor de Tickets', 'Otra'],
 
   ZONA_HORARIA: 'America/Mexico_City',
+
+  // Chat en vivo: minutos que tiene la persona para contestar al colaborador
+  // antes de que el chat se cierre por inactividad. El equipo de soporte no
+  // tiene límite. Debe coincidir con el valor de supabase/schema.sql.
+  CHAT_INACTIVIDAD_MIN: 5,
   MAX_IMAGEN_MB: 5
 };

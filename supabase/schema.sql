@@ -660,6 +660,32 @@ begin
   end if;
 end $$;
 
+-- Cierre por inactividad: si el colaborador ya respondió y la persona no
+-- contesta en 5 minutos, el chat se cierra. Mientras la persona espera al
+-- equipo no hay límite. Lo llaman la página pública y el gestor; solo cierra
+-- los chats que de verdad cumplen la regla.
+create or replace function public.cerrar_chats_inactivos()
+returns integer language plpgsql security definer set search_path = public as $$
+declare v_n integer;
+begin
+  with cerradas as (
+    update public.conversaciones c set estado = 'cerrada'
+     where c.estado = 'activa'
+       and exists (
+         select 1 from (
+           select m.autor, m.creado_en from public.conversacion_mensajes m
+            where m.conversacion_id = c.id and m.autor <> 'sistema'
+            order by m.id desc limit 1
+         ) u
+          where u.autor = 'miembro' and u.creado_en < now() - interval '5 minutes')
+    returning c.id
+  )
+  insert into public.conversacion_mensajes (conversacion_id, autor, texto)
+  select id, 'sistema', 'Chat cerrado por inactividad: la persona no respondió en 5 minutos.' from cerradas;
+  get diagnostics v_n = row_count;
+  return v_n;
+end $$;
+
 create or replace function public.vincular_ticket_conversacion(p_id uuid, p_token uuid, p_folio text, p_token_ticket uuid)
 returns void language plpgsql security definer set search_path = public as $$
 declare v_ticket bigint;
@@ -701,6 +727,8 @@ revoke all on function public.leer_conversacion(uuid, uuid, bigint) from public;
 grant execute on function public.leer_conversacion(uuid, uuid, bigint) to anon, authenticated;
 revoke all on function public.cerrar_conversacion_publica(uuid, uuid) from public;
 grant execute on function public.cerrar_conversacion_publica(uuid, uuid) to anon, authenticated;
+revoke all on function public.cerrar_chats_inactivos() from public;
+grant execute on function public.cerrar_chats_inactivos() to anon, authenticated;
 revoke all on function public.vincular_ticket_conversacion(uuid, uuid, text, uuid) from public;
 grant execute on function public.vincular_ticket_conversacion(uuid, uuid, text, uuid) to anon, authenticated;
 revoke all on function public.nota_ticket_publico(text, uuid, text, boolean) from public;

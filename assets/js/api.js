@@ -133,6 +133,7 @@
       async enviarMensajePublico(id, token, texto) { return chk(await sb.rpc('enviar_mensaje_conversacion', { p_id: id, p_token: token, p_texto: texto })); },
       async leerConversacion(id, token, desde) { return chk(await sb.rpc('leer_conversacion', { p_id: id, p_token: token, p_desde: desde || 0 })); },
       async cerrarConversacionPublica(id, token) { chk(await sb.rpc('cerrar_conversacion_publica', { p_id: id, p_token: token })); },
+      async cerrarChatsInactivos() { return chk(await sb.rpc('cerrar_chats_inactivos')); },
       async vincularTicketConversacion(id, token, folio, tokenTicket) {
         chk(await sb.rpc('vincular_ticket_conversacion', { p_id: id, p_token: token, p_folio: folio, p_token_ticket: tokenTicket }));
       },
@@ -505,6 +506,18 @@
           mensajes: leer(K.cm, []).filter(function (m) { return m.conversacion_id === id && m.id > (desde || 0); })
             .map(function (m) { return { id: m.id, autor: m.autor, texto: m.texto, creado_en: m.creado_en, nombre: m.autor === 'miembro' ? nombreCorto(m.autor_id) : null }; }) };
       },
+      async cerrarChatsInactivos() {
+        var lim = Date.now() - (CFG.CHAT_INACTIVIDAD_MIN || 5) * 60000, n = 0, ms = leer(K.cm, []);
+        leer(K.cv, []).forEach(function (c) {
+          if (c.estado !== 'activa') return;
+          var u = ms.filter(function (m) { return m.conversacion_id === c.id && m.autor !== 'sistema'; }).pop();
+          if (!u || u.autor !== 'miembro' || new Date(u.creado_en).getTime() >= lim) return;
+          c.estado = 'cerrada'; c.cerrado_en = ahora(); guardarConv(c);
+          agregarMensaje(c.id, 'sistema', null, 'Chat cerrado por inactividad: la persona no respondió en ' + (CFG.CHAT_INACTIVIDAD_MIN || 5) + ' minutos.');
+          n++;
+        });
+        return n;
+      },
       async cerrarConversacionPublica(id, token) {
         var c = conv(id, token);
         if (c.estado === 'cerrada') return;
@@ -633,7 +646,7 @@
       perfiles: err, actualizarPerfil: err, crearUsuario: err, cambiarContrasena: err, tickets: err, crearTicketInterno: err, crearTicketPublico: err, consultarFolio: err,
       actualizarTicket: err, eliminarTicket: err, actividad: err, comentar: err, urlImagen: err, suscribir: function () { return function () {}; },
       crearPublicacionPublica: err, notaTicketPublico: err, hayColaboradores: function () { return Promise.resolve(false); }, iniciarConversacion: err,
-      enviarMensajePublico: err, leerConversacion: err, cerrarConversacionPublica: err, vincularTicketConversacion: err, conversaciones: err, mensajes: err,
+      enviarMensajePublico: err, leerConversacion: err, cerrarConversacionPublica: err, cerrarChatsInactivos: err, vincularTicketConversacion: err, conversaciones: err, mensajes: err,
       enviarMensaje: err, actualizarConversacion: err, anunciarDisponible: function () { return function () {}; }, publicaciones: err, respuestas: err,
       responder: err, eliminarRespuesta: err, actualizarPublicacion: err, eliminarPublicacion: err, verPublicacion: err };
   }

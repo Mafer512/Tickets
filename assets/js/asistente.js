@@ -19,6 +19,9 @@
   var ultimoId = 0, sondeo = null, tEspera = null, leyendo = false;
   var miembroUnido = false, chatCerrado = false, terminado = false;
   var ultimoAutor = null;
+  // Inactividad: cuándo respondió el colaborador por última vez sin que la persona contestara
+  var tMiembro = null, avisoInactividad = false, ultIntentoCierre = 0;
+  var TEXTO_CIERRE_INACT = 'Chat cerrado por inactividad';
 
   /* ---------- Utilidades ---------- */
   function espera(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
@@ -412,16 +415,43 @@
         estado('Conversando con ' + r.atiende);
         agregar('sistema', icono('perfil', 14) + esc(r.atiende) + ' se unió al chat');
       }
+      var porInactividad = false;
       (r.mensajes || []).forEach(function (m) {
         ultimoId = Math.max(ultimoId, m.id);
-        if (m.autor === 'usuario') agregar('usuario', esc(m.texto), { cuando: m.creado_en });
-        else if (m.autor === 'miembro') agregar('miembro', esc(m.texto), { nombre: m.nombre || 'Colaborador', cuando: m.creado_en });
+        if (m.autor === 'usuario') { tMiembro = null; agregar('usuario', esc(m.texto), { cuando: m.creado_en }); }
+        else if (m.autor === 'miembro') {
+          tMiembro = Math.min(Date.now(), Date.parse(m.creado_en) || Date.now()); avisoInactividad = false;
+          agregar('miembro', esc(m.texto), { nombre: m.nombre || 'Colaborador', cuando: m.creado_en });
+        }
+        else if (m.texto.indexOf(TEXTO_CIERRE_INACT) === 0) porInactividad = true;
         else if (m.texto !== 'La persona salió del chat.' && m.texto !== 'El colaborador cerró la conversación.') agregar('sistema', esc(m.texto));
       });
-      if (r.estado === 'cerrada' && !chatCerrado) finChat('El colaborador cerró la conversación. ¡Gracias por escribirnos!');
+      if (r.folio && ctx && !ctx.ticket) ctx.ticket = { folio: r.folio };
+      if (r.estado === 'cerrada' && !chatCerrado) {
+        if (porInactividad) finChat('El chat se cerró por inactividad: no recibimos tu respuesta en ' + minutosInactividad() + ' minutos. ' +
+          (folioTicket() ? 'Tu folio <b class="mono">' + esc(folioTicket()) + '</b> sigue activo.' : 'Si aún necesitas ayuda, envía un nuevo reporte.'), true);
+        else finChat('El colaborador cerró la conversación. ¡Gracias por escribirnos!');
+      }
+      if (!chatCerrado) revisarInactividad();
     } catch (e) {
       if (/no encontrada/i.test(e.message)) finChat('La conversación ya no está disponible.');
     } finally { leyendo = false; }
+  }
+
+  function minutosInactividad() { return CFG.CHAT_INACTIVIDAD_MIN || 5; }
+  // Solo cuenta cuando el último mensaje es del colaborador: esperar al equipo no tiene límite
+  function revisarInactividad() {
+    if (!tMiembro) return;
+    var lim = minutosInactividad() * 60000, t = Date.now() - tMiembro;
+    if (t >= lim * 0.8 && !avisoInactividad) {
+      avisoInactividad = true;
+      var resta = Math.max(1, Math.ceil((lim - t) / 60000));
+      agregar('sistema', icono('reloj', 14) + '¿Sigues ahí? Si no respondes en ' + resta + (resta === 1 ? ' minuto' : ' minutos') + ', el chat se cerrará por inactividad.');
+    }
+    if (t >= lim && Date.now() - ultIntentoCierre > 20000) {
+      ultIntentoCierre = Date.now();
+      API.cerrarChatsInactivos().catch(function () {}).then(function () { setTimeout(leer, 300); });
+    }
   }
 
   async function enviarTexto(e) {
@@ -449,14 +479,14 @@
     }
   }
 
-  function finChat(texto) {
+  function finChat(texto, esHtml) {
     chatCerrado = true; terminado = true;
     clearInterval(sondeo); clearTimeout(tEspera);
     try { sessionStorage.removeItem(CLAVE_SESION); } catch (e) {}
     entrada(false, 'Conversación terminada');
     estado('Conversación terminada');
     if (texto) {
-      agregar('sistema', esc(texto));
+      agregar('sistema', esHtml ? texto : esc(texto));
       elegir([{ t: 'Cerrar ventana', v: 'cerrar', ic: 'cerrar', eco: false }]).then(cerrar);
     }
   }
@@ -468,7 +498,7 @@
   /* ---------- API pública ---------- */
   function reiniciar() {
     clearInterval(sondeo); clearTimeout(tEspera);
-    caso = { tema: null, intentos: [] }; conv = null; ultimoId = 0; miembroUnido = false; chatCerrado = false; terminado = false; ultimoAutor = null;
+    caso = { tema: null, intentos: [] }; conv = null; ultimoId = 0; tMiembro = null; avisoInactividad = false; ultIntentoCierre = 0; miembroUnido = false; chatCerrado = false; terminado = false; ultimoAutor = null;
     if (ui) $$('.cb-msg, .cb-opciones', ui.cuerpo).forEach(function (n) { n.remove(); });
   }
   function $$(sel, c) { return Array.prototype.slice.call(c.querySelectorAll(sel)); }

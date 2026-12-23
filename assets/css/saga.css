@@ -713,3 +713,8 @@ body.embebido .chatbot { inset: 0; width: 100%; height: 100%; border-radius: 0; 
 .check { display: inline-flex; align-items: center; gap: 8px; font-size: 14px; cursor: pointer; }
 .check input { width: 16px; height: 16px; accent-color: var(--v600); }
 @media (min-width: 900px) { html.cb-abierto .publico main { padding-right: 450px; } }
+.ch-inact { padding: 0 16px; font-size: 12.5px; color: var(--tx-3); }
+.ch-inact .ic { margin-right: 4px; vertical-align: -2px; }
+.ch-inact:not(:empty) { padding-top: 8px; }
+.ch-inact b { font-family: var(--fm); font-weight: 500; color: var(--tx-title); }
+.ch-inact.urgente, .ch-inact.urgente b { color: var(--crit-t); }
