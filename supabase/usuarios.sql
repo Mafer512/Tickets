@@ -157,5 +157,7 @@ grant execute on function public.correo_de_acceso(text) to anon, authenticated;
 
 commit;
 
+notify pgrst, 'reload schema';
+
 -- Resultado: el usuario que quedó asignado a cada integrante
 select usuario, nombre, area, email, rol, activo from public.perfiles order by usuario;

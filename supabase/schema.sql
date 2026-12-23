@@ -986,6 +986,9 @@ begin
   end loop;
 end $$;
 
+-- La API (PostgREST) vuelve a leer tablas, columnas y funciones al instante
+notify pgrst, 'reload schema';
+
 -- ---------------------------------------------------------------------
 -- 10. Primer coordinador
 --    Después de crear tu usuario en Authentication › Users, ejecuta
