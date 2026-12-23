@@ -543,9 +543,12 @@
           (t.pagina_origen ? dato('Página de origen', '<span class="nota" style="font-size:13px;word-break:break-all">' + esc(t.pagina_origen) + '</span>') : '') +
         '</div>' +
         '<div><h3 style="margin-bottom:12px">Actividad</h3><div class="linea-tiempo" id="d-act"><div class="cargando" style="padding:12px">' + icono('actualizar', 18, 'spin') + '</div></div>' +
-          '<form id="d-com" style="display:flex;flex-direction:column;gap:8px;margin-top:8px"><label class="sr" for="d-com-txt">Comentario</label>' +
+          '<form id="d-com" class="d-com"><label class="sr" for="d-com-txt">Comentario</label>' +
           '<textarea class="textarea" id="d-com-txt" maxlength="2000" style="min-height:80px" placeholder="Escribe un comentario o nota de seguimiento…"></textarea>' +
-          '<div style="display:flex;justify-content:flex-end"><button class="btn btn-secundario btn-sm" type="submit">' + icono('enviar', 16) + 'Comentar</button></div></form></div>' +
+          '<div id="d-com-img"></div>' +
+          '<div class="d-com-pie"><label class="check"><input type="checkbox" id="d-com-pub">' + icono('ver', 16) + 'Visible para el solicitante</label>' +
+          '<button class="btn btn-secundario btn-sm" type="submit" id="d-com-btn">' + icono('enviar', 16) + 'Comentar</button></div>' +
+          '<p class="nota oculto" id="d-com-ayuda">' + icono('info', 14) + ' ' + esc(t.solicitante_nombre.split(' ')[0]) + ' verá este comentario y la evidencia al consultar su folio en el formulario de reportes.</p></form></div>' +
         (editableCoord ? '<div style="border-top:1px solid var(--border);padding-top:16px;display:flex;justify-content:flex-end"><button class="btn btn-terciario btn-sm" data-acc="eliminar" style="color:var(--crit-t)">' + icono('eliminar', 16) + 'Eliminar ticket</button></div>' : '') +
       '</div>',
       { lateral: true, alCerrar: function () { if (/^#\/ticket\//.test(location.hash)) history.replaceState(null, '', st.rutaBase); if (st.renderPendiente) pintarVistaBase(true); } }
@@ -553,6 +556,7 @@
 
     var cambiar = async function (cambios, msg) {
       try {
+        if (!(await resumenAlResolver(t, cambios.estado))) { abrirTicket(t.id, $('.modal', m).scrollTop); return; }
         var n = await API.actualizarTicket(t.id, cambios);
         st.tickets = st.tickets.map(function (x) { return x.id === n.id ? n : x; });
         S.aviso(msg, n.folio);
@@ -581,12 +585,23 @@
         } catch (ex) { S.aviso('No se pudo eliminar', ex.message, 'critico'); }
       }
     });
+    var evid = selectorImagen($('#d-com-img', m), true), chkPub = $('#d-com-pub', m), btnCom = $('#d-com-btn', m);
+    chkPub.addEventListener('change', function () {
+      $('#d-com-ayuda', m).classList.toggle('oculto', !chkPub.checked);
+      btnCom.innerHTML = icono('enviar', 16) + (chkPub.checked ? 'Responder al solicitante' : 'Comentar');
+    });
     $('#d-com', m).addEventListener('submit', async function (e) {
       e.preventDefault();
-      var txt = $('#d-com-txt', m).value.trim();
-      if (!txt) return;
-      try { await API.comentar(t.id, txt); $('#d-com-txt', m).value = ''; cargarActividad(t, m); }
-      catch (ex) { S.aviso('No se pudo comentar', ex.message, 'critico'); }
+      var txt = $('#d-com-txt', m).value.trim(), img = evid.valor();
+      if (!txt && !img) return $('#d-com-txt', m).focus();
+      btnCom.disabled = true;
+      try {
+        await API.comentar(t.id, txt || 'Evidencia adjunta', { publico: chkPub.checked, imagen: img });
+        $('#d-com-txt', m).value = ''; evid.limpiar();
+        if (chkPub.checked) S.aviso('Respuesta enviada', t.solicitante_nombre.split(' ')[0] + ' la verá al consultar ' + t.folio);
+        cargarActividad(t, m);
+      } catch (ex) { S.aviso('No se pudo comentar', ex.message, 'critico'); }
+      btnCom.disabled = false;
     });
 
     if (scroll) $('.modal', m).scrollTop = scroll;
@@ -610,13 +625,97 @@
       var acts = await API.actividad(t.id);
       var ic = { creacion: 'nuevo', comentario: 'opinion', estado: 'proceso', asignacion: 'asignar', prioridad: 'advertencia' };
       cont.innerHTML = acts.length ? acts.map(function (a) {
-        var quien = a.autor_id ? nombreDe(a.autor_id) || 'Usuario' : (a.tipo === 'creacion' ? t.solicitante_nombre : 'Sistema');
-        return '<div class="ev ' + a.tipo + '"><span class="marca-ev">' + icono(ic[a.tipo] || 'info', 14) + '</span><div class="cuerpo">' +
-          '<div><b>' + esc(quien) + '</b> ' + (a.tipo === 'comentario' ? 'comentó' : '· ' + esc(a.texto)) + '</div>' +
+        var deBot = !a.autor_id && /^(Resumen del asistente|El solicitante indicó)/.test(a.texto);
+        var quien = a.autor_id ? nombreDe(a.autor_id) || 'Usuario' : a.tipo === 'creacion' ? t.solicitante_nombre :
+          a.tipo === 'comentario' ? (deBot ? 'Asistente de soporte' : t.solicitante_nombre + ' (solicitante)') : 'Sistema';
+        return '<div class="ev ' + a.tipo + '"><span class="marca-ev">' + icono(a.tipo === 'comentario' && !a.autor_id ? (deBot ? 'bot' : 'perfil') : ic[a.tipo] || 'info', 14) + '</span><div class="cuerpo">' +
+          '<div><b>' + esc(quien) + '</b> ' + (a.tipo === 'comentario' ? 'comentó' : '· ' + esc(a.texto)) +
+          (a.tipo === 'comentario' && a.autor_id && a.publico ? ' <span class="chip est-resuelto" title="El solicitante lo ve al consultar su folio">' + icono('ver', 12) + 'Visible al solicitante</span>' : '') + '</div>' +
           '<small title="' + esc(S.fechaHora(a.creado_en)) + '">' + esc(S.fechaHora(a.creado_en)) + '</small>' +
-          (a.tipo === 'comentario' ? '<div class="burbuja">' + esc(a.texto) + '</div>' : '') + '</div></div>';
+          (a.tipo === 'comentario' ? '<div class="burbuja">' + esc(a.texto) + '</div>' : '') +
+          (a.imagen_path ? '<div class="ev-img" data-evid="' + a.id + '"><span class="nota">' + icono('imagen', 14) + ' Cargando evidencia…</span></div>' : '') + '</div></div>';
       }).join('') : '<span class="nota">Sin actividad registrada.</span>';
+      acts.filter(function (a) { return a.imagen_path; }).forEach(async function (a) {
+        var c = cont.querySelector('[data-evid="' + a.id + '"]');
+        try {
+          var url = await API.urlEvidencia(a);
+          if (!c) return;
+          c.innerHTML = url ? '<img class="det-img" src="' + esc(url) + '" alt="Evidencia del comentario">' : '<span class="nota">La evidencia ya no está disponible.</span>';
+          var im = $('img', c); if (im) im.addEventListener('click', function () { modalImagen(url); });
+        } catch (e) { if (c) c.innerHTML = '<span class="nota">No se pudo cargar la evidencia.</span>'; }
+      });
     } catch (e) { cont.innerHTML = '<span class="nota">' + esc(e.message) + '</span>'; }
+  }
+
+  // Adjuntar una imagen (clic, arrastrar o Ctrl+V) dentro de un contenedor
+  function selectorImagen(cont, compacto) {
+    var img = null;
+    cont.innerHTML = '<div class="dropzona' + (compacto ? ' compacta' : '') + '" tabindex="0" role="button">' + icono('imagen', 18) +
+        '<span>Adjuntar evidencia: haz clic, arrastra una imagen o pégala con <kbd>Ctrl+V</kbd></span></div>' +
+      '<div class="preview-img oculto"><img alt="Vista previa de la evidencia"><div class="info"><b></b><span class="nota"></span></div>' +
+        '<button class="btn btn-terciario btn-sm" type="button">' + icono('eliminar', 16) + 'Quitar</button></div>' +
+      '<input type="file" class="oculto" accept="image/png,image/jpeg,image/webp,image/gif">';
+    var dz = $('.dropzona', cont), prev = $('.preview-img', cont), file = $('input', cont);
+    async function tomar(f) {
+      if (!f || !/^image\/(png|jpeg|webp|gif)$/.test(f.type)) return S.aviso('Formato no permitido', 'Adjunta una imagen PNG, JPG, WEBP o GIF.', 'aviso');
+      try {
+        var b = await S.comprimirImagen(f);
+        if (b.size > CFG.MAX_IMAGEN_MB * 1048576) return S.aviso('Imagen demasiado grande', 'Máximo ' + CFG.MAX_IMAGEN_MB + ' MB.', 'aviso');
+        img = b;
+        $('img', prev).src = URL.createObjectURL(b); $('b', prev).textContent = f.name || 'evidencia.png'; $('.nota', prev).textContent = (b.size / 1024).toFixed(0) + ' KB';
+        prev.classList.remove('oculto'); dz.classList.add('oculto');
+      } catch (e) { S.aviso('No se pudo adjuntar', e.message, 'critico'); }
+    }
+    function limpiar() { img = null; prev.classList.add('oculto'); dz.classList.remove('oculto'); }
+    function pegar(e) {
+      if (!document.body.contains(cont)) return document.removeEventListener('paste', pegar);
+      var vs = $$('.velo'); if (vs.length && !vs[vs.length - 1].contains(cont)) return;
+      var it = [].slice.call((e.clipboardData || {}).items || []).filter(function (i) { return i.type.indexOf('image/') === 0; })[0];
+      if (it) { e.preventDefault(); tomar(it.getAsFile()); }
+    }
+    document.addEventListener('paste', pegar);
+    dz.addEventListener('click', function () { file.click(); });
+    dz.addEventListener('keydown', function (e) { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); file.click(); } });
+    file.addEventListener('change', function () { tomar(file.files[0]); file.value = ''; });
+    dz.addEventListener('dragover', function (e) { e.preventDefault(); dz.classList.add('activa'); });
+    dz.addEventListener('dragleave', function () { dz.classList.remove('activa'); });
+    dz.addEventListener('drop', function (e) { e.preventDefault(); dz.classList.remove('activa'); tomar(e.dataTransfer.files[0]); });
+    $('button', prev).addEventListener('click', limpiar);
+    return { valor: function () { return img; }, limpiar: limpiar };
+  }
+
+  // Al resolver o cerrar: resumen y evidencia que verá el solicitante. false = se canceló
+  async function resumenAlResolver(t, estado) {
+    if ((estado !== 'resuelto' && estado !== 'cerrado') || !ABIERTO(t)) return true;
+    var r = await pedirResumen(t, estado);
+    if (!r) return false;
+    if (r.texto || r.imagen) await API.comentar(t.id, r.texto || 'Evidencia de la solución', { publico: true, imagen: r.imagen });
+    return true;
+  }
+  function pedirResumen(t, estado) {
+    return new Promise(function (listo) {
+      var hecho = false, verbo = estado === 'cerrado' ? 'cerrar' : 'resolver';
+      var m = modal(
+        '<div class="modal-head"><h3>' + icono('exito', 20) + ' ' + (estado === 'cerrado' ? 'Cerrar' : 'Resolver') + ' <span class="folio">' + esc(t.folio) + '</span></h3>' +
+          '<button class="btn btn-terciario btn-icono btn-sm" type="button" data-cerrar aria-label="Cancelar">' + icono('cerrar', 20) + '</button></div>' +
+        '<form id="f-resumen" novalidate><div class="modal-body">' +
+          '<p style="margin:0;color:var(--tx-2)">Cuéntale a <b>' + esc(t.solicitante_nombre.split(' ')[0]) + '</b> qué se hizo. Lo verá al consultar su folio, junto con la evidencia, y podrá confirmar si quedó resuelto.</p>' +
+          '<div class="campo"><label for="r-txt">Resumen de la solución</label><textarea class="textarea" id="r-txt" maxlength="2000" style="min-height:110px" autofocus ' +
+            'placeholder="Ej. Se restableció tu acceso al módulo y verificamos que el tablero ya carga correctamente."></textarea></div>' +
+          '<div class="campo"><span class="lbl">Evidencia <span class="nota">(opcional)</span></span><div id="r-img"></div></div>' +
+        '</div><div class="modal-foot"><button class="btn btn-terciario" type="button" id="r-sin">' + (estado === 'cerrado' ? 'Cerrar' : 'Resolver') + ' sin resumen</button>' +
+          '<button class="btn btn-primario" type="submit">' + icono('exito', 18) + 'Guardar y ' + verbo + '</button></div></form>',
+        { ancho: 560, alCerrar: function () { if (!hecho) listo(null); } }
+      );
+      var sel = selectorImagen($('#r-img', m));
+      $('#r-sin', m).addEventListener('click', function () { hecho = true; m.cerrar(); listo({}); });
+      $('#f-resumen', m).addEventListener('submit', function (e) {
+        e.preventDefault();
+        var txt = $('#r-txt', m).value.trim();
+        if (!txt && !sel.valor()) { $('#r-txt', m).focus(); return S.aviso('Escribe el resumen', 'O usa «' + (estado === 'cerrado' ? 'Cerrar' : 'Resolver') + ' sin resumen».', 'aviso'); }
+        hecho = true; m.cerrar(); listo({ texto: txt, imagen: sel.valor() });
+      });
+    });
   }
 
   function modalImagen(url) {
@@ -1432,6 +1531,8 @@
         if (be) {
           be.disabled = true;
           try {
+            var tq = st.tickets.filter(function (x) { return x.id === +be.dataset.cambiarEstado; })[0];
+            if (tq && !(await resumenAlResolver(tq, be.dataset.valor))) { be.disabled = false; return; }
             var n = await API.actualizarTicket(+be.dataset.cambiarEstado, { estado: be.dataset.valor });
             st.tickets = st.tickets.map(function (x) { return x.id === n.id ? n : x; });
             S.aviso('Estado: ' + S.ESTADOS[n.estado].nombre, n.folio); pintarMenu(); pintarVistaBase(true);

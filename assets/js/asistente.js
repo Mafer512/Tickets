@@ -18,6 +18,7 @@
   var conv = null;        // { id, token } cuando hay chat en vivo
   var ultimoId = 0, sondeo = null, tEspera = null, leyendo = false;
   var miembroUnido = false, chatCerrado = false, terminado = false;
+  var notaPendiente = false; // seguimiento sin colaboradores: el texto se guarda en el folio
   var ultimoAutor = null;
   // Inactividad: cuándo respondió el colaborador por última vez sin que la persona contestara
   var tMiembro = null, avisoInactividad = false, ultIntentoCierre = 0;
@@ -209,6 +210,16 @@
   }
   function resumenFilas() {
     var d = ctx.datos;
+    if (ctx.modo === 'seguimiento') {
+      var sg = ctx.seguimiento || {};
+      return [
+        ['Nombre', d.solicitante_nombre], ['Área', d.solicitante_area || '—'], ['Plataforma', d.plataforma],
+        ['Tipo', 'Seguimiento del folio ' + folioTicket()],
+        ['Estado del folio', (S.ESTADOS[sg.estado] || {}).nombre || sg.estado || '—'],
+        ['Motivo', sg.motivo === 'validar' ? 'La solución no le funcionó o quiere comentarla' : 'Comentario o sugerencia sobre el avance'],
+        ['Asunto', d.asunto], ['Mensaje original', d.mensaje]
+      ];
+    }
     return [
       ['Nombre', d.solicitante_nombre], ['Área', d.solicitante_area || '—'], ['Plataforma', d.plataforma],
       ['Tipo', ctx.modo === 'incidencia' ? 'Reportar problema' + (folioTicket() ? ' · folio ' + folioTicket() : '') : 'Necesito ayuda'],
@@ -227,6 +238,7 @@
   /* ---------- Flujo del asistente ---------- */
   async function inicio() {
     var n = primerNombre();
+    if (ctx.modo === 'seguimiento') return inicioSeguimiento();
     if (ctx.modo === 'incidencia') {
       await bot('Hola' + (n ? ', <b>' + esc(n) + '</b>' : '') + '. Tu reporte quedó registrado con el folio <b class="mono">' + esc(folioTicket()) + '</b> y el equipo ya puede verlo.', 500);
       await bot('Mientras lo atienden, puedo ayudarte a resolverlo ahora mismo con la guía de usuario. ¿Lo intentamos?');
@@ -332,6 +344,46 @@
     return crearTicket();
   }
 
+  // Seguimiento de un folio (desde «Consultar folio»): chat con el equipo o comentario en el folio
+  async function inicioSeguimiento() {
+    var n = primerNombre(), sg = ctx.seguimiento || {};
+    await bot('Hola' + (n ? ', <b>' + esc(n) + '</b>' : '') + '. Vamos a dar seguimiento a tu folio <b class="mono">' + esc(folioTicket()) + '</b>' +
+      (S.ESTADOS[sg.estado] ? ' (' + S.ESTADOS[sg.estado].nombre.toLowerCase() + ')' : '') + '.', 500);
+    estado('Buscando un colaborador…');
+    var fin = escribiendo();
+    var hay = await Promise.all([API.hayColaboradores().catch(function () { return false; }), espera(1000)]).then(function (r) { return r[0]; });
+    fin();
+    estado('Asistente automático');
+    if (hay) {
+      await bot('Te comunico con un colaborador del equipo de soporte. Le envío el resumen de tu folio para que no tengas que repetirlo.', 300);
+      return iniciarChat();
+    }
+    return pedirNota('En este momento no hay colaboradores en línea.');
+  }
+  async function pedirNota(previo) {
+    await bot((previo ? previo + ' ' : '') + 'Escribe tu ' + ((ctx.seguimiento || {}).motivo === 'validar' ? 'comentario' : 'comentario o sugerencia') +
+      ' y lo agrego a tu folio <b class="mono">' + esc(folioTicket()) + '</b> para que el equipo lo vea en cuanto lo retome.', 300);
+    notaPendiente = true;
+    entrada(true, 'Escribe tu comentario…');
+    estado('Esperando tu comentario');
+  }
+  async function guardarNota(txt) {
+    notaPendiente = false;
+    entrada(false);
+    agregar('usuario', esc(txt));
+    var fin = escribiendo();
+    try {
+      await API.notaTicketPublico(ctx.ticket.folio, ctx.ticket.token, 'Comentario del solicitante (seguimiento):\n' + txt, false);
+      fin();
+      return despedida('Listo. Agregué tu comentario al folio <b class="mono">' + esc(folioTicket()) + '</b>. El equipo lo revisará y <b>se resolverá a la brevedad</b>.');
+    } catch (e) {
+      fin();
+      await bot('No pude guardar tu comentario: ' + esc(e.message) + ' Intenta de nuevo.');
+      notaPendiente = true;
+      entrada(true, 'Escribe tu comentario…');
+    }
+  }
+
   // Incidencia sin chat: el resumen se agrega al folio que ya existe
   async function notaYDespedida(sinColaboradores) {
     try { await API.notaTicketPublico(ctx.ticket.folio, ctx.ticket.token, 'Resumen del asistente:\n' + resumenTexto(), false); } catch (e) {}
@@ -382,21 +434,25 @@
   async function iniciarChat() {
     var fin = escribiendo();
     try {
+      var seg = ctx.modo === 'seguimiento';
       conv = await API.iniciarConversacion({
-        tipo: ctx.modo, nombre: ctx.datos.solicitante_nombre, area: ctx.datos.solicitante_area, plataforma: ctx.datos.plataforma,
-        asunto: ctx.datos.asunto, resumen: resumenTexto(), mensaje_inicial: ctx.datos.mensaje,
+        tipo: seg ? ctx.datos.tipo : ctx.modo, nombre: ctx.datos.solicitante_nombre, area: ctx.datos.solicitante_area, plataforma: ctx.datos.plataforma,
+        asunto: (seg ? 'Seguimiento ' + folioTicket() + ' · ' + ctx.datos.asunto : ctx.datos.asunto).slice(0, 120), resumen: resumenTexto(),
+        mensaje_inicial: seg ? null : ctx.datos.mensaje,
         folio: ctx.ticket ? ctx.ticket.folio : null, token_ticket: ctx.ticket ? ctx.ticket.token : null
       });
     } catch (e) {
       fin();
       await bot('No pude conectar con el equipo: ' + esc(e.message));
+      if (ctx.modo === 'seguimiento') return pedirNota();
       if (ctx.modo === 'consulta') return crearTicket();
       return notaYDespedida();
     }
     fin();
     guardarSesion();
     agregar('sistema', icono('avisos', 14) + 'Avisé al equipo de soporte');
-    await bot('Un colaborador se unirá a este chat en breve. <b>Se resolverá a la brevedad.</b> Ya le envié tu resumen; si quieres, escribe aquí más detalles.');
+    if (ctx.modo === 'seguimiento') await bot('Un colaborador se unirá a este chat en breve. Mientras tanto, escribe aquí tu comentario o sugerencia sobre el folio <b class="mono">' + esc(folioTicket()) + '</b>.');
+    else await bot('Un colaborador se unirá a este chat en breve. <b>Se resolverá a la brevedad.</b> Ya le envié tu resumen; si quieres, escribe aquí más detalles.');
     entrada(true);
     estado('Esperando a un colaborador…');
     tEspera = setTimeout(sinRespuesta, 120000);
@@ -457,6 +513,7 @@
   async function enviarTexto(e) {
     e.preventDefault();
     var txt = ui.input.value.trim();
+    if (txt && notaPendiente && !conv) { ui.input.value = ''; return guardarNota(txt.slice(0, 1900)); }
     if (!txt || !conv || chatCerrado) return;
     ui.input.disabled = true; ui.enviar.disabled = true;
     try {
@@ -474,6 +531,8 @@
       var v = await elegir([{ t: 'Crear ticket', v: 'ticket', ic: 'documento' }, { t: 'Seguir esperando', v: 'esperar', sec: true }]);
       if (v === 'ticket' && !chatCerrado) return crearTicket();
       if (v === 'esperar') await bot('Perfecto, sigo aquí contigo.', 300);
+    } else if (ctx.modo === 'seguimiento') {
+      await bot('Seguimos avisando al equipo. Si no puedes esperar, lo que escribas aquí queda guardado y lo verán junto con tu folio <b class="mono">' + esc(folioTicket()) + '</b>.');
     } else {
       await bot('Seguimos avisando al equipo. Tu folio <b class="mono">' + esc(folioTicket() || '') + '</b> sigue activo y <b>se resolverá a la brevedad</b>.');
     }
@@ -498,13 +557,13 @@
   /* ---------- API pública ---------- */
   function reiniciar() {
     clearInterval(sondeo); clearTimeout(tEspera);
-    caso = { tema: null, intentos: [] }; conv = null; ultimoId = 0; tMiembro = null; avisoInactividad = false; ultIntentoCierre = 0; miembroUnido = false; chatCerrado = false; terminado = false; ultimoAutor = null;
+    caso = { tema: null, intentos: [] }; conv = null; ultimoId = 0; tMiembro = null; avisoInactividad = false; ultIntentoCierre = 0; miembroUnido = false; chatCerrado = false; terminado = false; ultimoAutor = null; notaPendiente = false;
     if (ui) $$('.cb-msg, .cb-opciones', ui.cuerpo).forEach(function (n) { n.remove(); });
   }
   function $$(sel, c) { return Array.prototype.slice.call(c.querySelectorAll(sel)); }
 
   window.Asistente = {
-    // opc: { modo: 'consulta'|'incidencia', datos, imagen, ticket, alTicket(r), alCerrar() }
+    // opc: { modo: 'consulta'|'incidencia'|'seguimiento', datos, imagen, ticket, seguimiento: { estado, motivo }, alTicket(r), alCerrar() }
     abrir: function (opc) {
       construir(); reiniciar();
       ctx = opc;
@@ -514,6 +573,8 @@
     },
     mostrar: function () { if (ui) mostrar(); },
     activo: function () { return !!ui && !terminado; },
+    // Hay un chat en vivo abierto con el equipo
+    enChat: function () { return !!conv && !chatCerrado; },
     // Recupera un chat en vivo si se recargó la página
     reanudar: function () {
       var g; try { g = JSON.parse(sessionStorage.getItem(CLAVE_SESION) || 'null'); } catch (e) { g = null; }

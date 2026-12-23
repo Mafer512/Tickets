@@ -168,6 +168,11 @@ create table if not exists public.ticket_actividad (
 );
 create index if not exists actividad_ticket_idx on public.ticket_actividad (ticket_id, creado_en);
 
+-- Comentarios que también ve el solicitante al consultar su folio, con
+-- evidencia opcional (imagen en el bucket público «evidencias»)
+alter table public.ticket_actividad add column if not exists publico boolean not null default false;
+alter table public.ticket_actividad add column if not exists imagen_path text;
+
 create or replace function public.tickets_bitacora()
 returns trigger language plpgsql security definer set search_path = public as $$
 declare
@@ -240,7 +245,10 @@ create policy actividad_ver on public.ticket_actividad for select to authenticat
 
 drop policy if exists actividad_comentar on public.ticket_actividad;
 create policy actividad_comentar on public.ticket_actividad for insert to authenticated
-  with check (public.es_miembro() and autor_id = auth.uid() and tipo = 'comentario');
+  with check (public.es_miembro() and autor_id = auth.uid() and tipo = 'comentario'
+              and (imagen_path is null
+                   or (publico and imagen_path ~ '^[A-Za-z0-9._-]+$')
+                   or (not publico and imagen_path ~ '^interno/[A-Za-z0-9._-]+$')));
 
 -- Permisos de tabla para la API. Los proyectos nuevos de Supabase ya no
 -- los conceden solos; las políticas RLS de arriba siguen filtrando las
@@ -301,6 +309,67 @@ language sql stable security definer set search_path = public as $$
   select t.folio, t.tipo, t.estado, t.creado_en, t.actualizado_en
     from public.tickets t where t.folio = upper(trim(p_folio));
 $$;
+
+-- Seguimiento del folio para el solicitante. Cualquiera con el folio ve el
+-- estado; el historial (respuestas del equipo, evidencias y avance) solo se
+-- muestra con la clave del reporte (la guarda el navegador que lo envió) o
+-- con el nombre del solicitante tal como lo escribió. Los comentarios
+-- internos del equipo nunca se muestran.
+create or replace function public.normalizar_nombre(p text)
+returns text language sql immutable as $$
+  select lower(regexp_replace(translate(trim(coalesce(p, '')), 'ÁÉÍÓÚÜÑáéíóúüñ', 'AEIOUUNaeiouun'), '\s+', ' ', 'g'));
+$$;
+
+create or replace function public.seguimiento_ticket(p_folio text, p_token uuid default null, p_nombre text default null)
+returns jsonb language plpgsql stable security definer set search_path = public as $$
+declare
+  v_t public.tickets;
+begin
+  select * into v_t from public.tickets where folio = upper(trim(p_folio));
+  if v_t.id is null then return null; end if;
+  if not ((p_token is not null and p_token = v_t.token_publico)
+          or (char_length(trim(coalesce(p_nombre, ''))) >= 2
+              and public.normalizar_nombre(p_nombre) = public.normalizar_nombre(v_t.solicitante_nombre))) then
+    return jsonb_build_object('verificado', false, 'folio', v_t.folio, 'tipo', v_t.tipo, 'estado', v_t.estado,
+                              'creado_en', v_t.creado_en, 'actualizado_en', v_t.actualizado_en);
+  end if;
+  return jsonb_build_object(
+    'verificado', true, 'token', v_t.token_publico,
+    'folio', v_t.folio, 'tipo', v_t.tipo, 'estado', v_t.estado, 'prioridad', v_t.prioridad,
+    'asunto', v_t.asunto, 'mensaje', v_t.mensaje, 'nombre', v_t.solicitante_nombre, 'area', v_t.solicitante_area,
+    'plataforma', v_t.plataforma, 'creado_en', v_t.creado_en, 'actualizado_en', v_t.actualizado_en,
+    'asignado_en', v_t.asignado_en, 'resuelto_en', v_t.resuelto_en,
+    'responsable', (select split_part(p.nombre, ' ', 1) from public.perfiles p where p.id = v_t.asignado_a),
+    'historial', coalesce((
+      select jsonb_agg(jsonb_build_object(
+               'id', a.id, 'tipo', a.tipo, 'texto', a.texto, 'creado_en', a.creado_en, 'equipo', a.autor_id is not null,
+               'autor', (select split_part(p.nombre, ' ', 1) from public.perfiles p where p.id = a.autor_id),
+               'imagen', case when a.publico then a.imagen_path end)
+             order by a.creado_en, a.id)
+        from public.ticket_actividad a
+       where a.ticket_id = v_t.id and a.tipo <> 'prioridad'
+         and (a.tipo <> 'comentario' or a.publico or a.autor_id is null)), '[]'::jsonb));
+end $$;
+
+-- El solicitante confirma que su reporte resuelto quedó bien: se cierra
+create or replace function public.confirmar_ticket_publico(p_folio text, p_token uuid, p_texto text default '')
+returns void language plpgsql security definer set search_path = public as $$
+declare
+  v_t public.tickets;
+begin
+  select * into v_t from public.tickets where folio = upper(trim(p_folio)) and token_publico = p_token;
+  if v_t.id is null then raise exception 'Folio no válido'; end if;
+  if v_t.estado <> 'resuelto' then raise exception 'Solo se puede confirmar un reporte resuelto'; end if;
+  insert into public.ticket_actividad (ticket_id, autor_id, tipo, texto, publico)
+  values (v_t.id, null, 'comentario', left('El solicitante confirmó que quedó resuelto.' ||
+          case when coalesce(trim(p_texto), '') <> '' then E'\n' || trim(p_texto) else '' end, 2000), true);
+  update public.tickets set estado = 'cerrado' where id = v_t.id;
+end $$;
+
+revoke all on function public.seguimiento_ticket(text, uuid, text) from public;
+grant execute on function public.seguimiento_ticket(text, uuid, text) to anon, authenticated;
+revoke all on function public.confirmar_ticket_publico(text, uuid, text) from public;
+grant execute on function public.confirmar_ticket_publico(text, uuid, text) to anon, authenticated;
 
 revoke all on function public.crear_ticket_publico(text, text, text, text, text, text, text, text, text, text) from public;
 grant execute on function public.crear_ticket_publico(text, text, text, text, text, text, text, text, text, text) to anon, authenticated;
@@ -404,6 +473,21 @@ create policy capturas_ver_miembros on storage.objects for select to authenticat
 drop policy if exists capturas_borrar_coordinador on storage.objects;
 create policy capturas_borrar_coordinador on storage.objects for delete to authenticated
   using (bucket_id = 'capturas' and public.es_coordinador());
+
+-- Evidencias que el equipo comparte con el solicitante. El bucket es público
+-- para que se vean al consultar el folio sin iniciar sesión: cada archivo
+-- tiene un nombre aleatorio y nadie puede listar el contenido del bucket.
+insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
+values ('evidencias', 'evidencias', true, 5242880, array['image/png', 'image/jpeg', 'image/webp', 'image/gif'])
+on conflict (id) do update set public = true, file_size_limit = excluded.file_size_limit, allowed_mime_types = excluded.allowed_mime_types;
+
+drop policy if exists evidencias_subir on storage.objects;
+create policy evidencias_subir on storage.objects for insert to authenticated
+  with check (bucket_id = 'evidencias' and public.es_miembro());
+
+drop policy if exists evidencias_borrar on storage.objects;
+create policy evidencias_borrar on storage.objects for delete to authenticated
+  using (bucket_id = 'evidencias' and public.es_coordinador());
 
 -- ---------------------------------------------------------------------
 -- 7. Comunidad: ideas de mejora y opiniones

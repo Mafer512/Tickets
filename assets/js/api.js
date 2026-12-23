@@ -29,6 +29,8 @@
 
   // Canal de presencia: el gestor anuncia que hay colaboradores en línea
   var CANAL_PRESENCIA = 'saga-soporte-presencia';
+  // Bucket público con las evidencias que el equipo comparte con el solicitante
+  var BUCKET_EVIDENCIAS = 'evidencias';
 
   /* =================================================================
      Backend Supabase
@@ -181,18 +183,45 @@
         var r = chk(await sb.rpc('consultar_folio', { p_folio: folio }));
         return r && r[0] || null;
       },
+      // Seguimiento público: historial completo solo con clave o nombre del solicitante
+      async seguimientoTicket(folio, token, nombre) {
+        return chk(await sb.rpc('seguimiento_ticket', { p_folio: folio, p_token: token || null, p_nombre: nombre || null }));
+      },
+      async confirmarTicketPublico(folio, token, texto) {
+        chk(await sb.rpc('confirmar_ticket_publico', { p_folio: folio, p_token: token, p_texto: texto || '' }));
+      },
+      urlEvidenciaPublica(ruta) { return ruta ? sb.storage.from(BUCKET_EVIDENCIAS).getPublicUrl(ruta).data.publicUrl : null; },
       async actualizarTicket(id, cambios) {
         return chk(await sb.from('tickets').update(cambios).eq('id', id).select().single());
       },
       async eliminarTicket(t) {
+        var evid = (await sb.from('ticket_actividad').select('imagen_path, publico').eq('ticket_id', t.id).not('imagen_path', 'is', null)).data || [];
         chk(await sb.from('tickets').delete().eq('id', t.id));
-        if (t.imagen_path) await sb.storage.from(CFG.BUCKET).remove([t.imagen_path]);
+        var priv = evid.filter(function (a) { return !a.publico; }).map(function (a) { return a.imagen_path; });
+        var pub = evid.filter(function (a) { return a.publico; }).map(function (a) { return a.imagen_path; });
+        if (t.imagen_path) priv.push(t.imagen_path);
+        if (priv.length) await sb.storage.from(CFG.BUCKET).remove(priv);
+        if (pub.length) await sb.storage.from(BUCKET_EVIDENCIAS).remove(pub);
       },
       async actividad(ticketId) {
         return chk(await sb.from('ticket_actividad').select('*').eq('ticket_id', ticketId).order('creado_en'));
       },
-      async comentar(ticketId, texto) {
-        return chk(await sb.from('ticket_actividad').insert({ ticket_id: ticketId, autor_id: perfilActual.id, tipo: 'comentario', texto: texto }).select().single());
+      // opc: { publico: visible para el solicitante, imagen: Blob de evidencia }
+      async comentar(ticketId, texto, opc) {
+        opc = opc || {};
+        var ruta = null;
+        if (opc.imagen) {
+          if (opc.publico) {
+            ruta = nombreArchivo(opc.imagen);
+            chk(await sb.storage.from(BUCKET_EVIDENCIAS).upload(ruta, opc.imagen, { contentType: opc.imagen.type, upsert: false }));
+          } else ruta = await subir('interno', opc.imagen);
+        }
+        return chk(await sb.from('ticket_actividad').insert({ ticket_id: ticketId, autor_id: perfilActual.id, tipo: 'comentario', texto: texto,
+          publico: !!opc.publico, imagen_path: ruta }).select().single());
+      },
+      async urlEvidencia(a) {
+        if (!a || !a.imagen_path) return null;
+        return a.publico ? sb.storage.from(BUCKET_EVIDENCIAS).getPublicUrl(a.imagen_path).data.publicUrl : this.urlImagen(a.imagen_path);
       },
       async urlImagen(ruta) {
         if (!ruta) return null;
@@ -236,11 +265,13 @@
     var perfilActual = null;
 
     function folio(id, iso) { return 'TCK-' + new Date(iso).getFullYear() + '-' + String(id).padStart(5, '0'); }
-    function log(ticketId, autor, tipo, texto, cuando) {
+    function log(ticketId, autor, tipo, texto, cuando, extra) {
       var a = leer(K.a, []);
-      a.push({ id: a.length + 1, ticket_id: ticketId, autor_id: autor, tipo: tipo, texto: texto, creado_en: cuando || ahora() });
+      a.push(Object.assign({ id: a.reduce(function (m, x) { return Math.max(m, x.id); }, 0) + 1, ticket_id: ticketId, autor_id: autor, tipo: tipo, texto: texto,
+        creado_en: cuando || ahora(), publico: false, imagen_path: null }, extra || {}));
       guardar(K.a, a);
     }
+    function normalizarNombre(n) { return String(n || '').trim().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/\s+/g, ' ').toLowerCase(); }
     function esCoord() { return perfilActual && perfilActual.rol === 'coordinador' && perfilActual.activo; }
     function requiereSesion() { if (!perfilActual) throw new Error('Tu sesión expiró. Vuelve a iniciar sesión.'); }
 
@@ -585,6 +616,29 @@
         if (p.imagen_path) localStorage.removeItem(K.img + p.imagen_path);
       },
       async verPublicacion(id) { guardar(K.c, leer(K.c, []).map(function (p) { if (p.id === id) p.vistas = (p.vistas || 0) + 1; return p; })); },
+      async seguimientoTicket(f, token, nombre) {
+        await espera(250);
+        var t = leer(K.t, []).filter(function (x) { return x.folio === String(f || '').trim().toUpperCase(); })[0];
+        if (!t) return null;
+        var ok = (token && token === t.token_publico) || (String(nombre || '').trim().length >= 2 && normalizarNombre(nombre) === normalizarNombre(t.solicitante_nombre));
+        if (!ok) return { verificado: false, folio: t.folio, tipo: t.tipo, estado: t.estado, creado_en: t.creado_en, actualizado_en: t.actualizado_en };
+        return { verificado: true, token: t.token_publico, folio: t.folio, tipo: t.tipo, estado: t.estado, prioridad: t.prioridad, asunto: t.asunto, mensaje: t.mensaje,
+          nombre: t.solicitante_nombre, area: t.solicitante_area, plataforma: t.plataforma, creado_en: t.creado_en, actualizado_en: t.actualizado_en,
+          asignado_en: t.asignado_en, resuelto_en: t.resuelto_en, responsable: t.asignado_a ? nombreCorto(t.asignado_a) : null,
+          historial: leer(K.a, []).filter(function (a) { return a.ticket_id === t.id && a.tipo !== 'prioridad' && (a.tipo !== 'comentario' || a.publico || !a.autor_id); })
+            .sort(function (a, b) { return a.creado_en < b.creado_en ? -1 : a.creado_en > b.creado_en ? 1 : a.id - b.id; })
+            .map(function (a) { return { id: a.id, tipo: a.tipo, texto: a.texto, creado_en: a.creado_en, equipo: !!a.autor_id, autor: a.autor_id ? nombreCorto(a.autor_id) : null, imagen: a.publico ? a.imagen_path : null }; }) };
+      },
+      async confirmarTicketPublico(f, token, texto) {
+        await espera(200);
+        var t = ticketPorFolio(f, token);
+        if (!t) throw new Error('Folio no válido.');
+        if (t.estado !== 'resuelto') throw new Error('Solo se puede confirmar un reporte resuelto.');
+        log(t.id, null, 'comentario', ('El solicitante confirmó que quedó resuelto.' + (String(texto || '').trim() ? '\n' + String(texto).trim() : '')).slice(0, 2000), null, { publico: true });
+        log(t.id, null, 'estado', 'Estado: resuelto → cerrado');
+        guardar(K.t, leer(K.t, []).map(function (x) { return x.id === t.id ? Object.assign(x, { estado: 'cerrado', actualizado_en: ahora() }) : x; }));
+      },
+      urlEvidenciaPublica(ruta) { return ruta ? localStorage.getItem(K.img + ruta) : null; },
       async consultarFolio(f) {
         await espera(200);
         var t = leer(K.t, []).filter(function (x) { return x.folio === String(f || '').trim().toUpperCase(); })[0];
@@ -619,6 +673,7 @@
       async eliminarTicket(t) {
         requiereSesion(); if (!esCoord()) throw new Error('Solo el coordinador puede eliminar tickets.');
         guardar(K.t, leer(K.t, []).filter(function (x) { return x.id !== t.id; }));
+        leer(K.a, []).forEach(function (x) { if (x.ticket_id === t.id && x.imagen_path) localStorage.removeItem(K.img + x.imagen_path); });
         guardar(K.a, leer(K.a, []).filter(function (x) { return x.ticket_id !== t.id; }));
         if (t.imagen_path) localStorage.removeItem(K.img + t.imagen_path);
       },
@@ -626,8 +681,14 @@
         requiereSesion();
         return leer(K.a, []).filter(function (a) { return a.ticket_id === ticketId; }).sort(function (a, b) { return a.creado_en < b.creado_en ? -1 : 1; });
       },
-      async comentar(ticketId, texto) { requiereSesion(); log(ticketId, perfilActual.id, 'comentario', texto); },
+      async comentar(ticketId, texto, opc) {
+        requiereSesion(); opc = opc || {};
+        var ruta = opc.imagen ? await guardarImagen(opc.publico ? 'evidencias' : 'interno', opc.imagen) : null;
+        log(ticketId, perfilActual.id, 'comentario', texto, null, { publico: !!opc.publico, imagen_path: ruta });
+        guardar(K.t, leer(K.t, []).map(function (x) { return x.id === ticketId ? Object.assign(x, { actualizado_en: ahora() }) : x; }));
+      },
       async urlImagen(ruta) { return ruta ? localStorage.getItem(K.img + ruta) : null; },
+      async urlEvidencia(a) { return a && a.imagen_path ? localStorage.getItem(K.img + a.imagen_path) : null; },
       suscribir(cb) {
         var tablas = {}; tablas[K.t] = 'tickets'; tablas[K.cv] = 'conversaciones'; tablas[K.cm] = 'conversacion_mensajes'; tablas[K.c] = 'comunidad'; tablas[K.cr] = 'comunidad_respuestas';
         function f(e) { if (tablas[e.key]) cb({ tabla: tablas[e.key] }); }
@@ -648,7 +709,8 @@
       crearPublicacionPublica: err, notaTicketPublico: err, hayColaboradores: function () { return Promise.resolve(false); }, iniciarConversacion: err,
       enviarMensajePublico: err, leerConversacion: err, cerrarConversacionPublica: err, cerrarChatsInactivos: err, vincularTicketConversacion: err, conversaciones: err, mensajes: err,
       enviarMensaje: err, actualizarConversacion: err, anunciarDisponible: function () { return function () {}; }, publicaciones: err, respuestas: err,
-      responder: err, eliminarRespuesta: err, actualizarPublicacion: err, eliminarPublicacion: err, verPublicacion: err };
+      responder: err, eliminarRespuesta: err, actualizarPublicacion: err, eliminarPublicacion: err, verPublicacion: err,
+      seguimientoTicket: err, confirmarTicketPublico: err, urlEvidenciaPublica: function () { return null; }, urlEvidencia: err };
   }
 
   if (!CON_SUPABASE) window.API = backendDemo();

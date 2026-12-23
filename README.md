@@ -17,6 +17,16 @@ Cuando nada funciona, arma un **resumen del caso** y revisa si hay un integrante
 - **Hay colaborador** → la persona puede pedir chat: en el gestor suena una **alarma** y aparece un aviso con el botón **Atender**; mientras tanto la persona ve «se resolverá a la brevedad».
 - **No hay** → crea el ticket (o, si ya tenía folio, le agrega el resumen) y muestra el folio.
 
+### Consultar avance del folio
+El botón **Consultar folio** del formulario muestra el seguimiento:
+- **Cualquiera con el folio** ve solo el estado y la fecha de actualización.
+- **Quien envió el reporte** ve además el avance por pasos (recibido → asignado → en proceso → resuelto), quién lo atiende, las **respuestas del equipo con su evidencia** y el historial. El navegador que envió el reporte entra directo (guarda la clave del folio); desde otro equipo se pide el nombre tal como se escribió en el reporte. Los comentarios internos del equipo nunca se muestran.
+- **En proceso** → botón *Comentar o sugerir*: abre el chat con un colaborador, ligado al folio. Si no hay nadie en línea, el comentario se guarda en el folio.
+- **Resuelto** → la persona ve el resumen de la solución y puede **confirmar** (el folio pasa a *Cerrado*) o decir que **no quedó**, lo que abre el chat.
+- Enlace directo: `reportar.html?folio=TCK-2026-00001`.
+
+En el gestor, al comentar un ticket se marca **Visible para el solicitante** para que aparezca en su seguimiento, y se puede adjuntar evidencia (clic, arrastrar o Ctrl+V). Al marcar un ticket como **Resuelto** o **Cerrado** se pide un resumen de la solución y evidencia opcional; se puede omitir con *Resolver sin resumen*.
+
 ## Páginas
 
 | Página | Acceso | Para qué |
@@ -49,7 +59,7 @@ Si `assets/js/config.js` no tiene datos de Supabase, todo funciona en **modo dem
 
 ### 1. Supabase
 1. Crea un proyecto en [supabase.com](https://supabase.com) (o usa el que ya tienen).
-2. En **SQL Editor** pega y ejecuta completo `supabase/schema.sql`. Crea tablas, reglas de seguridad, el bucket privado `capturas` y activa el tiempo real. Se puede volver a ejecutar sin perder datos: hazlo cada vez que se actualice el archivo.
+2. En **SQL Editor** pega y ejecuta completo `supabase/schema.sql`. Crea tablas, reglas de seguridad, el bucket privado `capturas`, el bucket `evidencias` (público: solo las imágenes que el equipo comparte con el solicitante, con nombres aleatorios y sin listado) y activa el tiempo real. Se puede volver a ejecutar sin perder datos: hazlo cada vez que se actualice el archivo.
 3. Crea **solo al primer coordinador** en **Authentication › Users › Add user** (correo + contraseña, marca *Auto confirm user*).
 4. Hazlo coordinador (SQL Editor):
    ```sql

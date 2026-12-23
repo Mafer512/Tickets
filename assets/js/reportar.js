@@ -86,7 +86,7 @@
     });
     $('#quitar-img').addEventListener('click', quitarImagen);
     $('#form').addEventListener('submit', enviar);
-    $('#btn-consultar').addEventListener('click', consultarFolio);
+    $('#btn-consultar').addEventListener('click', function () { consultarFolio(); });
     $('#btn-cerrar-embed').addEventListener('click', function () { window.parent.postMessage({ tipo: 'saga-tickets:cerrar' }, '*'); });
   }
 
@@ -150,10 +150,11 @@
         var img = imagen;
         mostrarAsistenteEnCurso(datos);
         Asistente.abrir({ modo: 'consulta', datos: datos, imagen: img, ticket: null,
-          alTicket: function (r) { mostrarExito(r.folio, datos, true); avisarPadre({ tipo: 'saga-tickets:enviado', categoria: 'consulta', folio: r.folio }); } });
+          alTicket: function (r) { recordarFolio(r.folio, r.token); mostrarExito(r.folio, datos, true); avisarPadre({ tipo: 'saga-tickets:enviado', categoria: 'consulta', folio: r.folio }); } });
       } else {
         // Reportar problema: genera ticket y el asistente intenta resolverlo
         var r = await API.crearTicketPublico(datos, imagen);
+        recordarFolio(r.folio, r.token);
         mostrarExito(r.folio, datos, true);
         avisarPadre({ tipo: 'saga-tickets:enviado', categoria: 'incidencia', folio: r.folio });
         Asistente.abrir({ modo: 'incidencia', datos: datos, imagen: null, ticket: r });
@@ -220,33 +221,179 @@
     if (asis) asis.addEventListener('click', function () { Asistente.mostrar(); });
   }
 
-  function consultarFolio() {
+  /* ---------- Mis folios: la clave de cada reporte enviado desde este navegador ---------- */
+  var CLAVE_FOLIOS = 'saga-mis-folios';
+  function misFolios() { try { return JSON.parse(localStorage.getItem(CLAVE_FOLIOS) || '[]'); } catch (e) { return []; } }
+  function recordarFolio(folio, token) {
+    if (!folio || !token) return;
+    var l = misFolios().filter(function (x) { return x.folio !== folio; });
+    l.unshift({ folio: folio, token: token, fecha: new Date().toISOString() });
+    try { localStorage.setItem(CLAVE_FOLIOS, JSON.stringify(l.slice(0, 15))); } catch (e) {}
+  }
+  function tokenDe(folio) { var x = misFolios().filter(function (f) { return f.folio === folio; })[0]; return x ? x.token : null; }
+  function nombreRecordado() { try { return JSON.parse(localStorage.getItem('saga-reportante') || '{}').nombre || ''; } catch (e) { return ''; } }
+
+  /* ---------- Consultar avance (seguimiento del folio) ---------- */
+  var PASOS = [['nuevo', 'Recibido', 'nuevo'], ['asignado', 'Asignado', 'asignar'], ['en_proceso', 'En proceso', 'proceso'], ['resuelto', 'Resuelto', 'exito']];
+
+  function consultarFolio(folioIni) {
+    var recientes = misFolios().slice(0, 4);
     var v = document.createElement('div');
     v.className = 'velo';
-    v.innerHTML = '<div class="modal" role="dialog" aria-modal="true" aria-labelledby="t-folio" style="width:min(460px,100%)">' +
+    v.innerHTML = '<div class="modal" role="dialog" aria-modal="true" aria-labelledby="t-folio" style="width:min(580px,100%)">' +
       '<div class="modal-head"><h3 id="t-folio">Consultar avance</h3><button class="btn btn-terciario btn-icono btn-sm" data-cerrar aria-label="Cerrar">' + icono('cerrar', 18) + '</button></div>' +
-      '<form class="modal-body" id="f-folio"><div class="campo"><label for="in-folio">Folio</label>' +
-      '<input class="input mono" id="in-folio" placeholder="TCK-2026-00001" autocomplete="off" required></div>' +
-      '<div id="res-folio"></div><button class="btn btn-primario" type="submit">' + icono('buscar', 18) + 'Consultar</button></form></div>';
+      '<div class="modal-body"><form id="f-folio" class="seg-buscar"><div class="campo"><label for="in-folio">Folio</label>' +
+      '<div class="seg-fila"><input class="input mono" id="in-folio" placeholder="TCK-2026-00001" autocomplete="off" required>' +
+      '<button class="btn btn-primario" type="submit">' + icono('buscar', 18) + 'Consultar</button></div></div>' +
+      (recientes.length ? '<div class="seg-recientes"><span>Tus folios:</span>' + recientes.map(function (r) { return '<button type="button" class="chip chip-tipo mono" data-folio="' + S.esc(r.folio) + '">' + S.esc(r.folio) + '</button>'; }).join('') + '</div>' : '') +
+      '</form><div id="res-folio" aria-live="polite"></div></div></div>';
     document.body.appendChild(v);
-    var cerrar = function () { v.remove(); };
+    var inp = v.querySelector('#in-folio'), res = v.querySelector('#res-folio');
+    var cerrar = function () { v.remove(); document.removeEventListener('keydown', tecla); };
+    var tecla = function (e) { if (e.key === 'Escape' && !document.querySelector('.velo.visor')) cerrar(); };
+    document.addEventListener('keydown', tecla);
     v.addEventListener('click', function (e) { if (e.target === v || e.target.closest('[data-cerrar]')) cerrar(); });
-    document.addEventListener('keydown', function k(e) { if (e.key === 'Escape') { cerrar(); document.removeEventListener('keydown', k); } });
-    v.querySelector('#in-folio').focus();
-    v.querySelector('#f-folio').addEventListener('submit', async function (e) {
-      e.preventDefault();
-      var res = v.querySelector('#res-folio');
-      res.innerHTML = '<div class="cargando">' + icono('actualizar', 18, 'spin') + 'Buscando…</div>';
+    v.querySelector('#f-folio').addEventListener('submit', function (e) { e.preventDefault(); buscar(); });
+    v.querySelectorAll('[data-folio]').forEach(function (b) { b.addEventListener('click', function () { inp.value = b.dataset.folio; buscar(); }); });
+
+    async function buscar(nombre) {
+      var folio = inp.value.trim().toUpperCase();
+      if (!folio) return inp.focus();
+      res.innerHTML = '<div class="cargando" style="padding:20px">' + icono('actualizar', 18, 'spin') + 'Buscando…</div>';
       try {
-        var t = await API.consultarFolio(v.querySelector('#in-folio').value);
+        var t = await API.seguimientoTicket(folio, tokenDe(folio), nombre || nombreRecordado());
         if (!t) { res.innerHTML = '<div class="alerta aviso" style="box-shadow:none">' + icono('advertencia', 20) + '<div><b>Folio no encontrado</b><p>Revisa que esté escrito igual que en tu comprobante.</p></div></div>'; return; }
-        res.innerHTML = '<div class="det-grid" style="padding:14px;border:1px solid var(--border);border-radius:8px">' +
+        if (t.verificado) { recordarFolio(t.folio, t.token); pintarSeguimiento(t); }
+        else pintarBasico(t, !!nombre);
+      } catch (ex) { res.innerHTML = '<div class="alerta critico" style="box-shadow:none">' + icono('critico', 20) + '<div><b>No se pudo consultar</b><p>' + S.esc(ex.message) + '</p></div></div>'; }
+    }
+
+    // Sin verificar: solo estado y una forma de demostrar que el reporte es suyo
+    function pintarBasico(t, fallo) {
+      res.innerHTML = '<div class="det-grid seg-caja">' +
           '<div><div class="k">Folio</div><div class="v mono">' + S.esc(t.folio) + '</div></div>' +
           '<div><div class="k">Estado</div><div class="v">' + S.chipEstado(t.estado) + '</div></div>' +
           '<div><div class="k">Tipo</div><div class="v">' + S.chipTipo(t.tipo) + '</div></div>' +
-          '<div><div class="k">Última actualización</div><div class="v">' + S.fechaHora(t.actualizado_en) + '</div></div></div>';
-      } catch (ex) { res.innerHTML = '<p style="color:var(--crit-t)">' + S.esc(ex.message) + '</p>'; }
-    });
+          '<div><div class="k">Última actualización</div><div class="v">' + S.fechaHora(t.actualizado_en) + '</div></div></div>' +
+        '<form class="seg-verificar" id="f-nombre">' + icono('candado', 18) +
+          '<div><b>¿Es tu reporte?</b><p>Para ver las respuestas del equipo, las evidencias y el historial, escribe tu nombre tal como lo pusiste en el reporte.</p>' +
+          '<div class="seg-fila"><input class="input" id="in-nombre" placeholder="Nombre completo" autocomplete="name" maxlength="100" required>' +
+          '<button class="btn btn-secundario" type="submit">' + icono('ver', 18) + 'Ver historial</button></div>' +
+          (fallo ? '<p class="seg-error">' + icono('advertencia', 14) + 'El nombre no coincide con el del reporte. Revisa acentos y apellidos.</p>' : '') + '</div></form>';
+      var fn = res.querySelector('#f-nombre');
+      fn.addEventListener('submit', function (e) { e.preventDefault(); buscar(res.querySelector('#in-nombre').value.trim()); });
+      if (fallo) res.querySelector('#in-nombre').focus();
+    }
+
+    function pintarSeguimiento(t) {
+      var cerrado = t.estado === 'resuelto' || t.estado === 'cerrado';
+      var hist = t.historial || [];
+      var resp = hist.filter(function (a) { return a.tipo === 'comentario' && a.equipo; });
+      var ultima = resp[resp.length - 1];
+      var idx = cerrado ? PASOS.length : Math.max(0, PASOS.map(function (p) { return p[0]; }).indexOf(t.estado));
+
+      var pasos = '<ol class="seg-pasos" aria-label="Avance">' + PASOS.map(function (p, i) {
+        var nom = i === 3 && t.estado === 'cerrado' ? 'Cerrado' : p[1];
+        return '<li class="' + (i < idx ? 'hecho' : i === idx ? 'actual' : '') + '"' + (i === idx ? ' aria-current="step"' : '') + '><span>' + icono(i < idx ? 'exito' : p[2], 14) + '</span><small>' + nom + '</small></li>';
+      }).join('') + '</ol>';
+
+      var destacado;
+      if (cerrado) {
+        destacado = '<div class="seg-respuesta">' +
+          '<div class="seg-resp-t">' + icono('exito', 18) + (t.estado === 'cerrado' ? 'Reporte cerrado' : 'Reporte resuelto') + (t.resuelto_en ? '<small>' + S.fechaHora(t.resuelto_en) + '</small>' : '') + '</div>' +
+          (ultima ? '<p class="seg-resp-quien">Respuesta de <b>' + S.esc(ultima.autor || 'el equipo') + '</b>, equipo de soporte</p><div class="seg-burbuja">' + S.esc(ultima.texto) + '</div>' + imagenHTML(ultima)
+                  : '<p class="seg-resp-quien">El equipo de soporte marcó tu reporte como ' + (t.estado === 'cerrado' ? 'cerrado' : 'resuelto') + '.</p>') +
+          '</div>';
+      } else {
+        destacado = '<div class="seg-atiende">' + icono(t.responsable ? 'perfil' : 'reloj', 18) + '<div>' +
+          (t.responsable ? '<b>Lo atiende ' + S.esc(t.responsable) + '</b><p>Asignado ' + S.relativo(t.asignado_en) + '. ' + (t.estado === 'en_proceso' ? 'Ya está trabajando en tu caso.' : 'Pronto empezará a trabajar en tu caso.') + '</p>'
+                         : '<b>En espera de asignación</b><p>El coordinador asignará tu reporte a un integrante del equipo.</p>') +
+          (ultima ? '<p class="seg-ult">Último comentario del equipo: «' + S.esc(ultima.texto.length > 140 ? ultima.texto.slice(0, 140) + '…' : ultima.texto) + '»</p>' : '') +
+          '</div></div>';
+      }
+
+      var acciones;
+      if (t.estado === 'resuelto') {
+        acciones = '<div class="seg-acciones"><p><b>¿Quedó resuelto?</b> Tu confirmación ayuda al equipo a cerrar el caso.</p><div>' +
+          '<button class="btn btn-primario" data-seg="confirmar">' + icono('exito', 18) + 'Sí, quedó resuelto</button>' +
+          '<button class="btn btn-secundario" data-seg="validar">' + icono('chat', 18) + 'No quedó / comentar</button></div></div>';
+      } else if (t.estado === 'cerrado') {
+        acciones = '<div class="seg-acciones"><p>¿Tienes algún comentario sobre la atención? Si el problema volvió a pasar, envía un nuevo reporte.</p><div>' +
+          '<button class="btn btn-secundario" data-seg="sugerencia">' + icono('chat', 18) + 'Enviar un comentario</button></div></div>';
+      } else {
+        acciones = '<div class="seg-acciones"><p>¿Quieres agregar información, validar algo o hacer una sugerencia sobre el avance?</p><div>' +
+          '<button class="btn btn-primario" data-seg="sugerencia">' + icono('chat', 18) + 'Comentar o sugerir</button></div></div>';
+      }
+
+      res.innerHTML = '<div class="seg">' +
+        '<div class="seg-cab"><div class="seg-chips"><span class="mono seg-folio">' + S.esc(t.folio) + '</span>' + S.chipEstado(t.estado) + S.chipTipo(t.tipo) + '</div>' +
+          '<h4>' + S.esc(t.asunto) + '</h4><small>Registrado el ' + S.fechaHora(t.creado_en) + ' · actualizado ' + S.relativo(t.actualizado_en) + '</small></div>' +
+        pasos + destacado + acciones +
+        '<details class="seg-hist"' + (cerrado ? '' : ' open') + '><summary>' + icono('bitacora', 16) + 'Historial <span class="nota">(' + hist.length + ')</span></summary>' +
+          '<div class="linea-tiempo">' + hist.slice().reverse().map(eventoHTML).join('') + '</div>' +
+          '<div class="seg-original"><div class="k">Tu reporte</div><div class="seg-burbuja">' + S.esc(t.mensaje) + '</div></div></details>' +
+        '</div>';
+
+      res.querySelectorAll('[data-img]').forEach(function (im) { im.addEventListener('click', function () { visor(im.src); }); });
+      res.querySelectorAll('[data-seg]').forEach(function (b) {
+        b.addEventListener('click', async function () {
+          var acc = b.dataset.seg;
+          if (acc === 'confirmar') {
+            b.disabled = true; b.innerHTML = icono('actualizar', 18, 'spin') + 'Guardando…';
+            try { await API.confirmarTicketPublico(t.folio, t.token, ''); S.aviso('¡Gracias por confirmar!', t.folio + ' quedó cerrado'); buscar(); }
+            catch (ex) { S.aviso('No se pudo confirmar', ex.message, 'critico'); b.disabled = false; b.innerHTML = icono('exito', 18) + 'Sí, quedó resuelto'; }
+            return;
+          }
+          if (window.Asistente.enChat()) { S.aviso('Ya tienes un chat abierto', 'Continúa la conversación en la ventana del asistente.', 'aviso'); cerrar(); window.Asistente.mostrar(); return; }
+          cerrar();
+          window.Asistente.abrir({
+            modo: 'seguimiento', imagen: null,
+            datos: { solicitante_nombre: t.nombre, solicitante_area: t.area || '', plataforma: t.plataforma, asunto: t.asunto, mensaje: t.mensaje, tipo: t.tipo },
+            ticket: { folio: t.folio, token: t.token },
+            seguimiento: { estado: t.estado, motivo: acc }
+          });
+        });
+      });
+    }
+
+    if (folioIni) { inp.value = folioIni; buscar(); }
+    else { var ult = misFolios()[0]; if (ult) inp.value = ult.folio; inp.focus(); inp.select(); }
+  }
+
+  function imagenHTML(a) {
+    var url = a.imagen ? API.urlEvidenciaPublica(a.imagen) : null;
+    return url ? '<img class="seg-img" data-img src="' + S.esc(url) + '" alt="Evidencia compartida por el equipo de soporte" loading="lazy">' : '';
+  }
+
+  function eventoHTML(a) {
+    var ic = 'info', titulo, cuerpo = '';
+    if (a.tipo === 'creacion') { ic = 'nuevo'; titulo = 'Recibimos tu reporte'; }
+    else if (a.tipo === 'asignacion') { ic = 'asignar'; titulo = /^Asignado a /.test(a.texto) ? 'Se asignó a ' + S.esc(a.texto.replace(/^Asignado a /, '')) : S.esc(a.texto); }
+    else if (a.tipo === 'estado') {
+      var nuevo = (a.texto.split('→')[1] || '').trim();
+      ic = /resuelto/.test(nuevo) ? 'exito' : /cerrado/.test(nuevo) ? 'cancelado' : 'proceso';
+      titulo = 'Cambió a <b>' + S.esc(nuevo.charAt(0).toUpperCase() + nuevo.slice(1)) + '</b>';
+    } else if (a.equipo) {
+      ic = 'opinion'; titulo = '<b>' + S.esc(a.autor || 'Equipo') + '</b> <span class="cb-rol">Equipo de soporte</span> respondió';
+      cuerpo = '<div class="burbuja">' + S.esc(a.texto) + '</div>' + imagenHTML(a);
+    } else {
+      var deBot = /^(Resumen del asistente|El solicitante indicó)/.test(a.texto);
+      ic = deBot ? 'bot' : 'perfil'; titulo = deBot ? 'Nota del asistente' : '<b>Tú</b> comentaste';
+      cuerpo = '<div class="burbuja">' + S.esc(a.texto.replace(/^Comentario del solicitante \(seguimiento\):\n/, '')) + '</div>';
+    }
+    return '<div class="ev ' + (cuerpo ? 'comentario' : a.tipo) + '"><span class="marca-ev">' + icono(ic, 14) + '</span><div class="cuerpo">' +
+      '<div>' + titulo + '</div><small>' + S.fechaHora(a.creado_en) + '</small>' + cuerpo + '</div></div>';
+  }
+
+  function visor(src) {
+    var v = document.createElement('div');
+    v.className = 'velo visor'; v.style.cursor = 'zoom-out';
+    v.innerHTML = '<img class="visor-img" src="' + S.esc(src) + '" alt="Evidencia ampliada">';
+    var fuera = function () { v.remove(); document.removeEventListener('keydown', k, true); };
+    var k = function (e) { if (e.key === 'Escape') { e.stopPropagation(); fuera(); } };
+    v.addEventListener('click', fuera);
+    document.addEventListener('keydown', k, true);
+    document.body.appendChild(v);
   }
 
   if (API.modo === 'demo') {
@@ -257,4 +404,6 @@
   construir();
   eventos();
   Asistente.reanudar();
+  // Enlace directo al seguimiento: reportar.html?folio=TCK-2026-00001
+  if (params.get('folio')) consultarFolio(params.get('folio').trim().toUpperCase());
 })();
