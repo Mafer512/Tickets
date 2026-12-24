@@ -18,7 +18,8 @@
     renderPendiente: false,
     convs: [], pubs: [], errAtencion: '',
     com: { tipo: 'todos', estado: '', q: '', orden: 'actividad' },
-    convsVistas: null, vistasPub: {}
+    convsVistas: null, vistasPub: {},
+    chatVivo: { activo: true }, chatVivoErr: ''
   };
   var ESPERANDO = function (c) { return c.estado === 'esperando'; };
   // Tipos que se muestran como ticket: incidencias y consultas, más cualquier otro que aún exista en datos antiguos
@@ -63,6 +64,8 @@
       if (!cs) return;
       var firma = function (l) { return l.map(function (c) { return c.id + c.estado + c.actualizado_en; }).join('|'); };
       if (firma(cs) !== firma(st.convs)) alCambiarDatos({ tabla: 'conversaciones' });
+      var cv = await API.estadoChatEnVivo().catch(function () { return null; });
+      if (cv && cv.activo !== st.chatVivo.activo) { st.chatVivo = cv; pintarChatVivo(); }
     }, 15000);
     window.addEventListener('hashchange', enrutar);
     enrutar();
@@ -73,8 +76,10 @@
     var r = await Promise.all([
       API.perfiles(), API.tickets(),
       API.conversaciones().catch(function (e) { st.errAtencion = e.message; return null; }),
-      API.publicaciones().catch(function (e) { st.errAtencion = e.message; return null; })
+      API.publicaciones().catch(function (e) { st.errAtencion = e.message; return null; }),
+      API.estadoChatEnVivo().catch(function (e) { return { error: e.message }; })
     ]);
+    if (r[4] && r[4].error) st.chatVivoErr = r[4].error; else if (r[4]) { st.chatVivoErr = ''; st.chatVivo = r[4]; }
     st.perfiles = r[0]; st.tickets = r[1];
     if (r[2] && r[3]) st.errAtencion = '';
     if (r[2]) st.convs = r[2];
@@ -83,6 +88,7 @@
     var yo = st.porId[st.yo.id]; if (yo) st.yo = yo;
     st.actualizado = new Date();
     pintarMenu();
+    pintarChatVivo();
   }
 
   var tCambio, tablasCambiadas = {};
@@ -105,6 +111,44 @@
       if (activo && v.contains(activo) && /INPUT|TEXTAREA|SELECT/.test(activo.tagName)) { st.renderPendiente = true; return; }
       pintarVistaBase(true);
     }, 300);
+  }
+
+  /* =================================================================
+     Interruptor general del chat en vivo (barra superior)
+     Apagado: el asistente público no ofrece hablar con un colaborador;
+     busca en el manual y, si no hay solución, genera el ticket.
+     ================================================================= */
+  function pintarChatVivo() {
+    var b = $('#btn-chat-vivo'); if (!b || !st.yo) return;
+    var e = st.chatVivo || {}, on = e.activo !== false, puede = esCoord() && !st.chatVivoErr;
+    b.hidden = false;
+    b.className = 'chat-switch ' + (on ? 'on' : 'off') + (puede ? '' : ' solo-ver');
+    b.setAttribute('aria-checked', on ? 'true' : 'false');
+    b.setAttribute('aria-disabled', puede ? 'false' : 'true');
+    b.setAttribute('aria-label', 'Chat en vivo: ' + (on ? 'activo' : 'desactivado'));
+    b.title = st.chatVivoErr ? 'Falta actualizar la base de datos: ejecuta supabase/schema.sql en el SQL Editor de Supabase.' :
+      (on ? 'Chat en vivo activo: el asistente ofrece hablar con un colaborador.' : 'Chat en vivo desactivado: el asistente busca en el manual y genera el ticket.') +
+      (e.por ? ' Último cambio: ' + e.por + ', ' + S.relativo(e.actualizado_en) + '.' : '') +
+      (esCoord() ? ' Clic para ' + (on ? 'desactivarlo.' : 'activarlo.') : ' Solo el coordinador puede cambiarlo.');
+    b.innerHTML = icono('chat', 18) + '<span class="cs-txt">Chat en vivo</span><span class="cs-pista" aria-hidden="true"><i></i></span><span class="cs-est">' + (on ? 'Activo' : 'Apagado') + '</span>';
+    var aviso = $('#ch-apagado');
+    if (aviso) aviso.innerHTML = on ? '' : '<div class="alerta aviso" style="box-shadow:none;margin-bottom:16px">' + icono('advertencia', 20) +
+      '<div><b>El chat en vivo está desactivado</b><p>El asistente ya no ofrece hablar con un colaborador: busca la solución en el manual y, si no la encuentra, genera un ticket. Las conversaciones que ya estaban abiertas siguen funcionando.</p></div></div>';
+  }
+  async function alternarChatVivo() {
+    var b = $('#btn-chat-vivo');
+    if (st.chatVivoErr) return S.aviso('Falta actualizar la base de datos', 'Ejecuta supabase/schema.sql en el SQL Editor de Supabase para usar este botón.', 'aviso', 7000);
+    var on = st.chatVivo.activo !== false;
+    if (!esCoord()) return S.aviso('Solo el coordinador puede cambiarlo', on ? 'El chat en vivo está activo.' : 'El chat en vivo está desactivado.', 'info');
+    if (on && !confirm('¿Desactivar el chat en vivo para todos?\n\nEl asistente ya no ofrecerá hablar con un colaborador: buscará la solución en el manual y, si no la encuentra, generará un ticket para que el equipo contacte a la persona. Los chats que ya están abiertos continúan.')) return;
+    b.disabled = true;
+    try {
+      await API.cambiarChatEnVivo(!on);
+      st.chatVivo = await API.estadoChatEnVivo().catch(function () { return { activo: !on }; });
+      pintarChatVivo();
+      S.aviso(on ? 'Chat en vivo desactivado' : 'Chat en vivo activado', on ? 'El asistente buscará en el manual y generará el ticket.' : 'El asistente vuelve a ofrecer hablar con un colaborador.', on ? 'aviso' : 'exito');
+    } catch (ex) { S.aviso('No se pudo cambiar el chat en vivo', ex.message, 'critico'); }
+    b.disabled = false;
   }
 
   /* =================================================================
@@ -1160,9 +1204,10 @@
     var notif = window.Notification && Notification.permission === 'default';
     v.innerHTML = '<div class="cab-pagina"><div><h1>Chats en vivo</h1><p>Personas que pidieron hablar con un colaborador desde el asistente. Mientras esperan, ven el mensaje «se resolverá a la brevedad».</p></div>' +
       (notif ? '<button class="btn btn-secundario btn-sm" id="ch-notif">' + icono('avisos', 16) + 'Avisarme aunque esté en otra pestaña</button>' : '') + '</div>' +
-      avisoAtencion() +
+      avisoAtencion() + '<div id="ch-apagado"></div>' +
       '<div class="chats' + (sel ? ' con-sel' : '') + '"><aside class="card ch-lista" id="ch-lista" aria-label="Conversaciones"></aside>' +
       '<section class="card ch-panel" id="ch-panel"></section></div>';
+    pintarChatVivo();
     var bn = $('#ch-notif', v);
     if (bn) bn.addEventListener('click', function () { Notification.requestPermission().then(function () { bn.remove(); }); });
 
@@ -1201,6 +1246,16 @@
       ta.disabled = c.estado === 'cerrada';
       ta.placeholder = c.estado === 'cerrada' ? 'La conversación está cerrada.' : 'Escribe tu respuesta… (Enter envía, Mayús+Enter salto de línea)';
       $('button', f).disabled = c.estado === 'cerrada';
+      var rr = $('#ch-rapidas', v); if (rr) rr.hidden = c.estado === 'cerrada';
+    }
+    // Respuestas rápidas: {saludo}, {persona} (quien escribe) y {yo} (quien responde)
+    var RAPIDAS = CFG.RESPUESTAS_RAPIDAS || [];
+    function textoRapido(plantilla) {
+      var h = +new Intl.DateTimeFormat('en-US', { hour: 'numeric', hourCycle: 'h23', timeZone: CFG.ZONA_HORARIA }).format(new Date());
+      var saludo = h >= 5 && h < 12 ? 'Buenos días' : h >= 12 && h < 19 ? 'Buenas tardes' : 'Buenas noches';
+      var yo = String(st.yo.nombre || st.yo.usuario || '').trim();
+      var persona = String(sel.nombre || '').trim().split(/\s+/)[0];
+      return plantilla.replace(/\{saludo\}/g, saludo).replace(/\{persona\}/g, persona).replace(/\{yo\}/g, yo);
     }
     function burbuja(m) {
       if (m.autor === 'sistema') return '<div class="ch-msg sistema"><span>' + esc(m.texto) + '</span></div>';
@@ -1232,10 +1287,20 @@
         (sel.resumen ? '<details class="ch-resumen"' + (sel.estado === 'esperando' ? ' open' : '') + '><summary>' + icono('bitacora', 16) + 'Resumen que preparó el asistente</summary><pre>' + esc(sel.resumen) + '</pre></details>' : '') +
         '<div class="ch-msgs" id="ch-msgs" role="log" aria-live="polite"><div class="cargando" style="padding:16px">' + icono('actualizar', 18, 'spin') + '</div></div>' +
         '<div class="ch-inact" id="ch-inact" aria-live="polite"></div>' +
+        (RAPIDAS.length ? '<div class="ch-rapidas" id="ch-rapidas" role="toolbar" aria-label="Respuestas rápidas">' + RAPIDAS.map(function (r, i) {
+          return '<button type="button" class="ch-rapida" data-rapida="' + i + '" title="' + esc(textoRapido(r.texto)) + '">' + esc(r.titulo) + '</button>';
+        }).join('') + '</div>' : '') +
         '<form class="ch-form" id="ch-form"><label class="sr" for="ch-txt">Mensaje</label><textarea class="textarea" id="ch-txt" rows="2" maxlength="2000"></textarea>' +
         '<button class="btn btn-primario" type="submit" aria-label="Enviar">' + icono('enviar', 18) + '<span>Enviar</span></button></form>';
       pintarCab();
       var ta = $('#ch-txt', v);
+      var rr = $('#ch-rapidas', v);
+      if (rr) rr.addEventListener('click', function (e) {
+        var b = e.target.closest('[data-rapida]'); if (!b) return;
+        var t = textoRapido(RAPIDAS[+b.dataset.rapida].texto), previo = ta.value.replace(/\s+$/, '');
+        ta.value = previo ? previo + ' ' + t : t;
+        ta.focus(); ta.setSelectionRange(ta.value.length, ta.value.length);
+      });
       ta.addEventListener('keydown', function (e) { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); $('#ch-form', v).requestSubmit(); } });
       $('#ch-form', v).addEventListener('submit', async function (e) {
         e.preventDefault();
@@ -1270,11 +1335,13 @@
     var ultIntento = 0;
     function pintarInact() {
       var el = $('#ch-inact', v); if (!el || !sel) return;
-      var ult = mensajes.filter(function (m) { return m.autor !== 'sistema'; }).pop();
+      var charla = mensajes.filter(function (m) { return m.autor !== 'sistema'; }), ult = charla[charla.length - 1];
       if (sel.estado !== 'activa' || !ult) { el.innerHTML = ''; el.className = 'ch-inact'; return; }
       var quien = esc(sel.nombre.split(' ')[0]);
       if (ult.autor === 'usuario') { el.className = 'ch-inact'; el.innerHTML = icono('reloj', 14) + quien + ' espera tu respuesta. Tú no tienes límite de tiempo.'; return; }
-      var resta = (CFG.CHAT_INACTIVIDAD_MIN || 5) * 60000 - (Date.now() - new Date(ult.creado_en).getTime());
+      // Cuenta desde la primera respuesta del equipo que la persona no ha contestado: escribir otra vez no la reinicia
+      var iU = -1; charla.forEach(function (m, i) { if (m.autor === 'usuario') iU = i; });
+      var resta = (CFG.CHAT_INACTIVIDAD_MIN || 5) * 60000 - (Date.now() - new Date(charla[iU + 1].creado_en).getTime());
       if (resta > 0) {
         var s = Math.ceil(resta / 1000);
         el.className = 'ch-inact' + (s <= 60 ? ' urgente' : '');
@@ -1522,6 +1589,7 @@
      ================================================================= */
   function eventosGlobales() {
     $('#btn-nuevo').addEventListener('click', modalNuevo);
+    $('#btn-chat-vivo').addEventListener('click', alternarChatVivo);
     $('#btn-menu').addEventListener('click', function () { $('#nav-lateral').classList.toggle('abierta'); });
     var bg = $('#buscar-global'), tb;
     bg.addEventListener('input', function () {

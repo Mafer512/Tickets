@@ -5,6 +5,10 @@
           No → resumen del caso → ¿hay colaborador en línea?
                Sí → chat en vivo con el resumen (alarma en el gestor)
                No → crear ticket y mostrar folio
+   Con el chat en vivo desactivado (botón del gestor) no se ofrece hablar
+   con un colaborador: se sigue buscando en el manual y, tras
+   ASISTENTE_INTENTOS_SIN_CHAT intentos sin solución, se genera el ticket
+   y se ofrecen los manuales para descargar.
    ===================================================================== */
 (function () {
   'use strict';
@@ -14,7 +18,10 @@
 
   var ui = null;          // referencias del DOM
   var ctx = null;         // { modo, datos, imagen, ticket, alTicket, alCerrar }
-  var caso = { tema: null, intentos: [] };
+  var caso = { tema: null, intentos: [], textos: [] };
+  var chatVivo = true;    // interruptor general del chat en vivo
+  var fallos = 0;         // intentos sin solución con el chat desactivado
+  var esperaTexto = null; // resolver mientras se espera una descripción libre
   var conv = null;        // { id, token } cuando hay chat en vivo
   var ultimoId = 0, sondeo = null, tEspera = null, leyendo = false;
   var miembroUnido = false, chatCerrado = false, terminado = false;
@@ -62,6 +69,13 @@
     var tope = res[0].pts;
     return res.filter(function (r) { return r.pts >= tope * 0.6; }).slice(0, 3).map(function (r) { return r.id; });
   }
+  // Consulta el interruptor general; si la base aún no lo tiene, el chat sigue disponible
+  async function chatDisponible() {
+    try { var e = await API.estadoChatEnVivo(); chatVivo = !e || e.activo !== false; }
+    catch (er) { chatVivo = true; }
+    return chatVivo;
+  }
+  function limiteSinChat() { return CFG.ASISTENTE_INTENTOS_SIN_CHAT || 5; }
   function temaDe(id) { return KB.temas.filter(function (t) { return t.items.indexOf(id) >= 0; })[0] || null; }
 
   /* ---------- Interfaz ---------- */
@@ -224,10 +238,11 @@
       ['Nombre', d.solicitante_nombre], ['Área', d.solicitante_area || '—'], ['Plataforma', d.plataforma],
       ['Tipo', ctx.modo === 'incidencia' ? 'Reportar problema' + (folioTicket() ? ' · folio ' + folioTicket() : '') : 'Necesito ayuda'],
       ['Asunto', d.asunto], ['Mensaje', d.mensaje],
-      ['Tema elegido', caso.tema ? caso.tema.titulo : '—'],
+      ['Tema elegido', caso.tema ? caso.tema.titulo : '—']
+    ].concat(caso.textos.length ? [['Lo describió así', caso.textos.join(' / ')]] : []).concat([
       ['Probó con el asistente', intentosTexto()],
-      ['Resultado', 'Sin resolver; requiere atención del equipo']
-    ];
+      ['Resultado', chatVivo ? 'Sin resolver; requiere atención del equipo' : 'Sin resolver con el manual (chat en vivo desactivado); el equipo debe contactarlo']
+    ]);
   }
   function resumenTexto() { return resumenFilas().map(function (f) { return f[0] + ': ' + f[1]; }).join('\n'); }
   function htmlResumen() {
@@ -238,14 +253,17 @@
   /* ---------- Flujo del asistente ---------- */
   async function inicio() {
     var n = primerNombre();
+    await chatDisponible();
     if (ctx.modo === 'seguimiento') return inicioSeguimiento();
     if (ctx.modo === 'incidencia') {
       await bot('Hola' + (n ? ', <b>' + esc(n) + '</b>' : '') + '. Tu reporte quedó registrado con el folio <b class="mono">' + esc(folioTicket()) + '</b> y el equipo ya puede verlo.', 500);
+      if (!chatVivo) await bot('En este momento el chat con el equipo no está disponible, pero <b>el equipo de soporte te contactará a la brevedad</b> por tu folio.');
       await bot('Mientras lo atienden, puedo ayudarte a resolverlo ahora mismo con la guía de usuario. ¿Lo intentamos?');
       var v = await elegir([{ t: 'Sí, intentemos', v: 'si', ic: 'exito' }, { t: 'No, gracias', v: 'no', sec: true }]);
       if (v === 'no') return despedida('De acuerdo. Tu folio <b class="mono">' + esc(folioTicket()) + '</b> sigue activo y <b>se resolverá a la brevedad</b>. Puedes ver su avance con el botón <b>Consultar folio</b>.');
     } else {
       await bot('Hola' + (n ? ', <b>' + esc(n) + '</b>' : '') + '. Soy el asistente de soporte. Te ayudo paso a paso con la guía de usuario de Conciliación de Manifiestos.', 500);
+      if (!chatVivo) await bot('En este momento el chat con el equipo no está disponible. Buscaremos la solución en el manual y, si no la encontramos, generaré un ticket para que <b>el equipo de soporte te contacte a la brevedad</b>.');
     }
     return sugerencias();
   }
@@ -266,7 +284,7 @@
     var tema = KB.temas.filter(function (t) { return t.id === v; })[0];
     caso.tema = tema;
     if (!tema.items.length) {
-      await bot('Entendido. Ese caso no viene en la guía, así que lo paso al equipo.');
+      await bot(chatVivo ? 'Entendido. Ese caso no viene en la guía, así que lo paso al equipo.' : 'Entendido. Ese tema no viene en la lista de la guía.');
       return sinSolucion();
     }
     return problema(tema);
@@ -277,7 +295,7 @@
     var v = await elegir(tema.items.map(function (id) { return { t: KB.items[id].t, v: id }; })
       .concat([{ t: 'Mi caso no está en la lista', v: '__no', sec: true, ic: 'ayuda' }, { t: 'Volver a los temas', v: '__menu', sec: true, ic: 'regresar' }]));
     if (v === '__menu') return menu('Claro. ¿Qué tema revisamos?');
-    if (v === '__no') { await bot('Entendido. Como no hay una solución automática para tu caso, lo paso al equipo.'); return sinSolucion(); }
+    if (v === '__no') { await bot(chatVivo ? 'Entendido. Como no hay una solución automática para tu caso, lo paso al equipo.' : 'Entendido. Busquemos de otra forma.'); return sinSolucion(); }
     return solucion(v, tema);
   }
 
@@ -316,6 +334,7 @@
   }
 
   async function sinSolucion() {
+    if (!(await chatDisponible())) return sinChat();
     await bot('Preparo un resumen de tu caso para que el equipo no tenga que preguntarte lo mismo:', 600);
     await bot(htmlResumen(), 700, { clase: 'ancha' });
     estado('Buscando un colaborador…');
@@ -344,11 +363,66 @@
     return crearTicket();
   }
 
+  /* ---------- Chat en vivo desactivado: seguir con el manual ---------- */
+  async function sinChat() {
+    fallos++;
+    var lim = limiteSinChat();
+    if (fallos >= lim) {
+      await bot('Llevamos ' + lim + ' intentos sin encontrar la solución en el manual, así que lo paso al equipo de soporte.');
+      return cierreSinChat();
+    }
+    await bot('Sigamos buscando en el manual <span class="cb-cuenta">' + fallos + ' de ' + lim + ' intentos</span>. ¿Cómo prefieres buscar?');
+    var v = await elegir([
+      { t: 'Describirlo con mis palabras', v: 'texto', ic: 'editar' },
+      { t: 'Ver todos los temas', v: 'menu', ic: 'menu', sec: true },
+      { t: 'Prefiero que me contacten', v: 'contacto', ic: 'documento', sec: true }
+    ]);
+    if (v === 'menu') return menu('Claro. ¿Qué tema revisamos?');
+    if (v === 'contacto') return cierreSinChat();
+    return describir();
+  }
+  async function describir() {
+    await bot('Escribe en pocas palabras qué pasa. Por ejemplo: «no me deja guardar el vuelo» o «no aparece el código de demora».');
+    var txt = await pedirTexto('Describe qué pasa…');
+    caso.textos.push(txt);
+    var sug = buscar(txt);
+    if (!sug.length) { await bot('No encontré nada en el manual con esas palabras.'); return sinChat(); }
+    await bot('Esto encontré en el manual:');
+    var v = await elegir(sug.map(function (id) { return { t: KB.items[id].t, v: id, ic: 'derecha' }; })
+      .concat([{ t: 'Ninguno es mi caso', v: '__no', sec: true, ic: 'ayuda' }]));
+    if (v === '__no') return sinChat();
+    return solucion(v, temaDe(v));
+  }
+  function pedirTexto(ph) {
+    return new Promise(function (res) { esperaTexto = res; entrada(true, ph); estado('Esperando tu descripción'); });
+  }
+  async function cierreSinChat() {
+    await bot('Preparo un resumen de tu caso para que el equipo no tenga que preguntarte lo mismo:', 600);
+    await bot(htmlResumen(), 700, { clase: 'ancha' });
+    if (ctx.modo === 'incidencia' && ctx.ticket) {
+      try { await API.notaTicketPublico(ctx.ticket.folio, ctx.ticket.token, 'Resumen del asistente (chat en vivo desactivado):\n' + resumenTexto(), false); } catch (e) {}
+      await bot('Agregué el resumen a tu folio <b class="mono">' + esc(folioTicket()) + '</b>. <b>El equipo de soporte te contactará a la brevedad.</b>');
+      await manuales();
+      return despedida();
+    }
+    return crearTicket({ sinChat: true });
+  }
+  async function manuales() {
+    var ms = CFG.MANUALES || [];
+    if (!ms.length) return;
+    await bot('Mientras tanto, puedes descargar el manual completo para consultarlo:', 400);
+    await bot('<div class="cb-manuales">' + ms.map(function (m) {
+      return '<a class="cb-descarga" href="' + esc(m.archivo) + '" download target="_blank" rel="noopener">' + icono('descargar', 18) +
+        '<span><b>' + esc(m.nombre) + '</b><small>PDF' + (m.tam ? ' · ' + esc(m.tam) : '') + '</small></span></a>';
+    }).join('') + '</div>', 500, { clase: 'ancha' });
+  }
+
   // Seguimiento de un folio (desde «Consultar folio»): chat con el equipo o comentario en el folio
   async function inicioSeguimiento() {
     var n = primerNombre(), sg = ctx.seguimiento || {};
     await bot('Hola' + (n ? ', <b>' + esc(n) + '</b>' : '') + '. Vamos a dar seguimiento a tu folio <b class="mono">' + esc(folioTicket()) + '</b>' +
       (S.ESTADOS[sg.estado] ? ' (' + S.ESTADOS[sg.estado].nombre.toLowerCase() + ')' : '') + '.', 500);
+    if (!chatVivo) return pedirNota('En este momento el chat con el equipo no está disponible.');
     estado('Buscando un colaborador…');
     var fin = escribiendo();
     var hay = await Promise.all([API.hayColaboradores().catch(function () { return false; }), espera(1000)]).then(function (r) { return r[0]; });
@@ -391,7 +465,9 @@
       'Agregué el resumen a tu folio <b class="mono">' + esc(folioTicket()) + '</b>. El equipo lo atenderá y <b>se resolverá a la brevedad</b>.');
   }
 
-  async function crearTicket() {
+  // opc.sinChat: el chat en vivo está desactivado (avisa del contacto y ofrece los manuales)
+  async function crearTicket(opc) {
+    opc = opc || {};
     var fin = escribiendo();
     try {
       var d = Object.assign({}, ctx.datos, { tipo: 'consulta' });
@@ -406,6 +482,11 @@
         navigator.clipboard.writeText(r.folio).then(function () { S.aviso('Folio copiado', r.folio); });
       });
       if (ctx.alTicket) ctx.alTicket(r);
+      if (opc.sinChat) {
+        await bot('Guárdalo para consultar su avance. <b>El equipo de soporte te contactará a la brevedad.</b>');
+        await manuales();
+        return despedida();
+      }
       if (conv && !chatCerrado) {
         await bot('Guárdalo para consultar su avance. Puedes seguir en este chat mientras se une un colaborador.');
         return;
@@ -415,7 +496,7 @@
       fin();
       await bot('No pude crear el ticket: ' + esc(e.message));
       var v = await elegir([{ t: 'Reintentar', v: 'otra', ic: 'actualizar' }, { t: 'Terminar', v: 'fin', sec: true }]);
-      if (v === 'otra') return crearTicket();
+      if (v === 'otra') return crearTicket(opc);
       return despedida();
     }
   }
@@ -474,9 +555,10 @@
       var porInactividad = false;
       (r.mensajes || []).forEach(function (m) {
         ultimoId = Math.max(ultimoId, m.id);
-        if (m.autor === 'usuario') { tMiembro = null; agregar('usuario', esc(m.texto), { cuando: m.creado_en }); }
+        if (m.autor === 'usuario') { tMiembro = null; avisoInactividad = false; agregar('usuario', esc(m.texto), { cuando: m.creado_en }); }
         else if (m.autor === 'miembro') {
-          tMiembro = Math.min(Date.now(), Date.parse(m.creado_en) || Date.now()); avisoInactividad = false;
+          // La cuenta empieza con la primera respuesta sin contestar; otra respuesta no la reinicia
+          if (!tMiembro) { tMiembro = Math.min(Date.now(), Date.parse(m.creado_en) || Date.now()); avisoInactividad = false; }
           agregar('miembro', esc(m.texto), { nombre: m.nombre || 'Colaborador', cuando: m.creado_en });
         }
         else if (m.texto.indexOf(TEXTO_CIERRE_INACT) === 0) porInactividad = true;
@@ -495,7 +577,7 @@
   }
 
   function minutosInactividad() { return CFG.CHAT_INACTIVIDAD_MIN || 5; }
-  // Solo cuenta cuando el último mensaje es del colaborador: esperar al equipo no tiene límite
+  // Solo cuenta cuando el colaborador ya respondió y la persona no ha contestado: esperar al equipo no tiene límite
   function revisarInactividad() {
     if (!tMiembro) return;
     var lim = minutosInactividad() * 60000, t = Date.now() - tMiembro;
@@ -513,6 +595,12 @@
   async function enviarTexto(e) {
     e.preventDefault();
     var txt = ui.input.value.trim();
+    if (txt && esperaTexto) {
+      var r = esperaTexto; esperaTexto = null;
+      ui.input.value = ''; entrada(false); estado('Asistente automático');
+      agregar('usuario', esc(txt));
+      return r(txt.slice(0, 500));
+    }
     if (txt && notaPendiente && !conv) { ui.input.value = ''; return guardarNota(txt.slice(0, 1900)); }
     if (!txt || !conv || chatCerrado) return;
     ui.input.disabled = true; ui.enviar.disabled = true;
@@ -557,7 +645,7 @@
   /* ---------- API pública ---------- */
   function reiniciar() {
     clearInterval(sondeo); clearTimeout(tEspera);
-    caso = { tema: null, intentos: [] }; conv = null; ultimoId = 0; tMiembro = null; avisoInactividad = false; ultIntentoCierre = 0; miembroUnido = false; chatCerrado = false; terminado = false; ultimoAutor = null; notaPendiente = false;
+    caso = { tema: null, intentos: [], textos: [] }; chatVivo = true; fallos = 0; esperaTexto = null; conv = null; ultimoId = 0; tMiembro = null; avisoInactividad = false; ultIntentoCierre = 0; miembroUnido = false; chatCerrado = false; terminado = false; ultimoAutor = null; notaPendiente = false;
     if (ui) $$('.cb-msg, .cb-opciones', ui.cuerpo).forEach(function (n) { n.remove(); });
   }
   function $$(sel, c) { return Array.prototype.slice.call(c.querySelectorAll(sel)); }

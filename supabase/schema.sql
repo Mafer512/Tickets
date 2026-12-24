@@ -823,6 +823,47 @@ create policy convm_crear on public.conversacion_mensajes for insert to authenti
 grant select, update, delete on public.conversaciones to authenticated;
 grant select, insert on public.conversacion_mensajes to authenticated;
 
+-- Interruptor general del chat en vivo (botón «Chat en vivo» del gestor).
+-- Apagado: el asistente no ofrece hablar con un colaborador, busca en el
+-- manual y, si no hay solución, genera el ticket. Solo el coordinador lo cambia.
+create table if not exists public.ajustes (
+  clave           text primary key,
+  valor           jsonb not null,
+  actualizado_en  timestamptz not null default now(),
+  actualizado_por uuid references public.perfiles(id) on delete set null
+);
+insert into public.ajustes (clave, valor) values ('chat_en_vivo', 'true'::jsonb) on conflict (clave) do nothing;
+alter table public.ajustes enable row level security;
+drop policy if exists ajustes_ver on public.ajustes;
+create policy ajustes_ver on public.ajustes for select to authenticated using (public.es_miembro());
+grant select on public.ajustes to authenticated;
+
+create or replace function public.chat_en_vivo_activo()
+returns boolean language sql stable security definer set search_path = public as $$
+  select coalesce((select a.valor = 'true'::jsonb from public.ajustes a where a.clave = 'chat_en_vivo'), true);
+$$;
+
+-- Lo consultan el formulario público y el gestor; quién lo cambió solo lo ve el equipo
+create or replace function public.estado_chat_en_vivo()
+returns jsonb language plpgsql stable security definer set search_path = public as $$
+declare v_a public.ajustes;
+begin
+  select * into v_a from public.ajustes where clave = 'chat_en_vivo';
+  return jsonb_build_object('activo', coalesce(v_a.valor = 'true'::jsonb, true), 'actualizado_en', v_a.actualizado_en,
+    'por', case when public.es_miembro() then (select p.nombre from public.perfiles p where p.id = v_a.actualizado_por) end);
+end $$;
+
+create or replace function public.cambiar_chat_en_vivo(p_activo boolean)
+returns void language plpgsql security definer set search_path = public as $$
+begin
+  if not public.es_coordinador() then
+    raise exception 'Solo el coordinador puede activar o desactivar el chat en vivo';
+  end if;
+  insert into public.ajustes (clave, valor, actualizado_en, actualizado_por)
+  values ('chat_en_vivo', to_jsonb(coalesce(p_activo, true)), now(), auth.uid())
+  on conflict (clave) do update set valor = excluded.valor, actualizado_en = now(), actualizado_por = auth.uid();
+end $$;
+
 create or replace function public.iniciar_conversacion(
   p_tipo text, p_nombre text, p_area text, p_plataforma text, p_asunto text, p_resumen text,
   p_mensaje_inicial text default null, p_folio text default null, p_token_ticket uuid default null
@@ -833,6 +874,9 @@ declare
   v_ticket bigint;
   v_recientes int;
 begin
+  if not public.chat_en_vivo_activo() then
+    raise exception 'El chat en vivo está desactivado en este momento';
+  end if;
   select count(*) into v_recientes from public.conversaciones where creado_en > now() - interval '1 minute';
   if v_recientes >= 10 then raise exception 'Hay muchas solicitudes en este momento. Intenta de nuevo en un minuto.'; end if;
   if p_folio is not null then
@@ -900,8 +944,10 @@ begin
 end $$;
 
 -- Cierre por inactividad: si el colaborador ya respondió y la persona no
--- contesta en 5 minutos, el chat se cierra. Mientras la persona espera al
--- equipo no hay límite. Lo llaman la página pública y el gestor; solo cierra
+-- contesta en 5 minutos, el chat se cierra. Los 5 minutos cuentan desde la
+-- primera respuesta del colaborador que la persona no ha contestado: si el
+-- colaborador escribe otra vez, la cuenta NO se reinicia. Mientras la
+-- persona espera al equipo no hay límite. Lo llaman la página pública y el gestor; solo cierra
 -- los chats que de verdad cumplen la regla.
 create or replace function public.cerrar_chats_inactivos()
 returns integer language plpgsql security definer set search_path = public as $$
@@ -910,13 +956,11 @@ begin
   with cerradas as (
     update public.conversaciones c set estado = 'cerrada'
      where c.estado = 'activa'
-       and exists (
-         select 1 from (
-           select m.autor, m.creado_en from public.conversacion_mensajes m
-            where m.conversacion_id = c.id and m.autor <> 'sistema'
-            order by m.id desc limit 1
-         ) u
-          where u.autor = 'miembro' and u.creado_en < now() - interval '5 minutes')
+       and (select min(m.creado_en) from public.conversacion_mensajes m
+             where m.conversacion_id = c.id and m.autor = 'miembro'
+               and m.id > coalesce((select max(u.id) from public.conversacion_mensajes u
+                                     where u.conversacion_id = c.id and u.autor = 'usuario'), 0))
+           < now() - interval '5 minutes'
     returning c.id
   )
   insert into public.conversacion_mensajes (conversacion_id, autor, texto)
@@ -972,14 +1016,20 @@ revoke all on function public.vincular_ticket_conversacion(uuid, uuid, text, uui
 grant execute on function public.vincular_ticket_conversacion(uuid, uuid, text, uuid) to anon, authenticated;
 revoke all on function public.nota_ticket_publico(text, uuid, text, boolean) from public;
 grant execute on function public.nota_ticket_publico(text, uuid, text, boolean) to anon, authenticated;
+revoke all on function public.chat_en_vivo_activo() from public;
+grant execute on function public.chat_en_vivo_activo() to anon, authenticated;
+revoke all on function public.estado_chat_en_vivo() from public;
+grant execute on function public.estado_chat_en_vivo() to anon, authenticated;
+revoke all on function public.cambiar_chat_en_vivo(boolean) from public, anon;
+grant execute on function public.cambiar_chat_en_vivo(boolean) to authenticated;
 
 -- ---------------------------------------------------------------------
--- 9. Tiempo real: tablero, chats y comunidad se actualizan solos
+-- 9. Tiempo real: tablero, chats, comunidad y ajustes se actualizan solos
 -- ---------------------------------------------------------------------
 do $$
 declare t text;
 begin
-  foreach t in array array['tickets', 'conversaciones', 'conversacion_mensajes', 'comunidad', 'comunidad_respuestas'] loop
+  foreach t in array array['tickets', 'conversaciones', 'conversacion_mensajes', 'comunidad', 'comunidad_respuestas', 'ajustes'] loop
     if not exists (select 1 from pg_publication_tables where pubname = 'supabase_realtime' and schemaname = 'public' and tablename = t) then
       execute format('alter publication supabase_realtime add table public.%I', t);
     end if;

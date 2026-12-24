@@ -17,6 +17,10 @@ Cuando nada funciona, arma un **resumen del caso** y revisa si hay un integrante
 - **Hay colaborador** → la persona puede pedir chat: en el gestor suena una **alarma** y aparece un aviso con el botón **Atender**; mientras tanto la persona ve «se resolverá a la brevedad».
 - **No hay** → crea el ticket (o, si ya tenía folio, le agrega el resumen) y muestra el folio.
 
+**Chat en vivo desactivado** (botón *Chat en vivo* de la barra superior del gestor, solo lo cambia el coordinador y aplica para todos): el asistente avisa que el chat no está disponible y **no ofrece hablar con un colaborador**. Sigue buscando en el manual (por temas o con la descripción que escriba la persona) y, tras **5 intentos sin solución** (`ASISTENTE_INTENTOS_SIN_CHAT`), genera el ticket con el resumen (o lo agrega al folio), avisa que *el equipo de soporte lo contactará a la brevedad* y ofrece **descargar los manuales** en PDF (`assets/manuales/`, lista en `MANUALES` de `config.js`). Los chats que ya estaban abiertos continúan.
+
+**Inactividad**: cuando el colaborador responde y la persona no contesta en 5 minutos, el chat se cierra. La cuenta empieza con la **primera** respuesta sin contestar: si el colaborador vuelve a escribir, **no se reinicia**. El equipo no tiene límite de tiempo.
+
 ### Consultar avance del folio
 El botón **Consultar folio** del formulario muestra el seguimiento:
 - **Cualquiera con el folio** ve solo el estado y la fecha de actualización.
@@ -60,6 +64,8 @@ Con tres palabras o más, las dos últimas se toman como apellidos. Si alguien t
 
 ### Atención
 - **Chats en vivo**: conversaciones en espera (con alarma sonora, aviso y número rojo en el menú), en curso y cerradas. Muestra el resumen que preparó el asistente; desde ahí se toma el chat, se crea un ticket con la conversación o se cierra. El botón *Avisarme aunque esté en otra pestaña* activa las notificaciones del navegador.
+  - **Respuestas rápidas** bajo la caja de texto (Saludo, Estamos revisando, Un momento, Más detalle, Hemos concluido, ¿Algo más?, Despedida). Al hacer clic se escribe el mensaje para revisarlo y enviarlo con Enter. El saludo usa la hora (buenos días/tardes/noches), el nombre de la persona y el del integrante que responde. Se editan en `RESPUESTAS_RAPIDAS` de `config.js`.
+  - **Interruptor *Chat en vivo*** (barra superior, junto al buscador): el coordinador lo activa o desactiva para todos; los agentes ven el estado.
 - **Comunidad**: foro de ideas y opiniones con estado (abierta, en análisis, aceptada, implementada, cerrada), respuestas del equipo, vistas y participantes. El coordinador cambia el estado, fija o elimina publicaciones.
 
 ### Análisis
@@ -102,7 +108,7 @@ En el botón «Sugerencias» de AIFA Operaciones basta un hipervínculo:
    target="_blank" rel="noopener">Sugerencias</a>
 ```
 Parámetros opcionales de `reportar.html`:
-- `origen=Nombre` registra la plataforma automáticamente.
+- `origen=Nombre` registra la plataforma automáticamente. Por ahora la lista solo ofrece *AIFA Operaciones* (`PLATAFORMAS` en `config.js`).
 - `tipo=incidencia|consulta|sugerencia|opinion` preselecciona la opción (problema, ayuda, idea, opinión).
 - `tema=oscuro` usa el modo oscuro.
 - `embed=1` versión sin encabezado para mostrarla dentro de un `<iframe>`; avisa a la página padre con `postMessage` (`saga-tickets:enviado`, `saga-tickets:cerrar`).
@@ -123,6 +129,7 @@ assets/js/reportar.js formulario público
 assets/js/asistente.js        asistente por botones y chat en vivo (lado público)
 assets/js/asistente-datos.js  base de conocimiento tomada de la guía de usuario
 assets/img/           logotipos AIFA, emblema GSD y greca
+assets/manuales/      guías en PDF que ofrece el asistente para descargar
 supabase/schema.sql   base de datos, seguridad y almacenamiento
 supabase/usuarios.sql usuarios y acceso, para bases ya creadas
 ```

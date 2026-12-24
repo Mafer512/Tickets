@@ -5,6 +5,6 @@ node_modules/
 Thumbs.db
 .env
 
-# Material de referencia interno (manuales y diagramas del asistente)
-Guia_*.pdf
+# Copias de trabajo en la raíz (los manuales publicados están en assets/manuales)
+/Guia_*.pdf
 mermaid-diagram.png

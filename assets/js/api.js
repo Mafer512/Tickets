@@ -171,6 +171,9 @@
       async leerConversacion(id, token, desde) { return chk(await sb.rpc('leer_conversacion', { p_id: id, p_token: token, p_desde: desde || 0 })); },
       async cerrarConversacionPublica(id, token) { chk(await sb.rpc('cerrar_conversacion_publica', { p_id: id, p_token: token })); },
       async cerrarChatsInactivos() { return chk(await sb.rpc('cerrar_chats_inactivos')); },
+      // Interruptor general del chat en vivo: { activo, actualizado_en, por }
+      async estadoChatEnVivo() { return chk(await sb.rpc('estado_chat_en_vivo')) || { activo: true }; },
+      async cambiarChatEnVivo(activo) { chk(await sb.rpc('cambiar_chat_en_vivo', { p_activo: !!activo })); },
       async vincularTicketConversacion(id, token, folio, tokenTicket) {
         chk(await sb.rpc('vincular_ticket_conversacion', { p_id: id, p_token: token, p_folio: folio, p_token_ticket: tokenTicket }));
       },
@@ -269,7 +272,7 @@
       // cb({ tabla, evento, nuevo, viejo })
       suscribir(cb) {
         var canal = sb.channel('saga-cambios');
-        ['tickets', 'conversaciones', 'conversacion_mensajes', 'comunidad', 'comunidad_respuestas'].forEach(function (t) {
+        ['tickets', 'conversaciones', 'conversacion_mensajes', 'comunidad', 'comunidad_respuestas', 'ajustes'].forEach(function (t) {
           canal.on('postgres_changes', { event: '*', schema: 'public', table: t }, function (p) {
             cb({ tabla: t, evento: p.eventType, nuevo: p.new, viejo: p.old });
           });
@@ -285,7 +288,7 @@
      ================================================================= */
   function backendDemo() {
     var K = { u: 'saga-demo-usuarios', t: 'saga-demo-tickets', a: 'saga-demo-actividad', s: 'saga-demo-sesion', img: 'saga-demo-img:',
-      c: 'saga-demo-comunidad', cr: 'saga-demo-comunidad-resp', cv: 'saga-demo-conversaciones', cm: 'saga-demo-conv-mensajes', pres: 'saga-demo-presencia' };
+      c: 'saga-demo-comunidad', cr: 'saga-demo-comunidad-resp', cv: 'saga-demo-conversaciones', cm: 'saga-demo-conv-mensajes', pres: 'saga-demo-presencia', aj: 'saga-demo-ajustes' };
     function leer(k, d) { try { var v = localStorage.getItem(k); return v ? JSON.parse(v) : d; } catch (e) { return d; } }
     function guardar(k, v) {
       try { localStorage.setItem(k, JSON.stringify(v)); }
@@ -580,6 +583,7 @@
       async hayColaboradores() { await espera(900); return Date.now() - (+leer(K.pres, 0) || 0) < 25000; },
       async iniciarConversacion(d) {
         await espera(300);
+        if (leer(K.aj, { activo: true }).activo === false) throw new Error('El chat en vivo está desactivado en este momento');
         var t = d.folio ? ticketPorFolio(d.folio, d.token_ticket) : null, cuando = ahora();
         var c = { id: 'c-' + Math.random().toString(36).slice(2, 10), token: 'k-' + Math.random().toString(36).slice(2, 14), estado: 'esperando',
           tipo: d.tipo === 'incidencia' ? 'incidencia' : 'consulta', nombre: d.nombre, area: d.area || '', plataforma: d.plataforma || 'Web',
@@ -604,8 +608,11 @@
         var lim = Date.now() - (CFG.CHAT_INACTIVIDAD_MIN || 5) * 60000, n = 0, ms = leer(K.cm, []);
         leer(K.cv, []).forEach(function (c) {
           if (c.estado !== 'activa') return;
-          var u = ms.filter(function (m) { return m.conversacion_id === c.id && m.autor !== 'sistema'; }).pop();
-          if (!u || u.autor !== 'miembro' || new Date(u.creado_en).getTime() >= lim) return;
+          // Cuenta desde la primera respuesta del colaborador que la persona no ha contestado
+          var propios = ms.filter(function (m) { return m.conversacion_id === c.id; });
+          var ultU = propios.filter(function (m) { return m.autor === 'usuario'; }).pop();
+          var p = propios.filter(function (m) { return m.autor === 'miembro' && (!ultU || m.id > ultU.id); })[0];
+          if (!p || new Date(p.creado_en).getTime() >= lim) return;
           c.estado = 'cerrada'; c.cerrado_en = ahora(); guardarConv(c);
           agregarMensaje(c.id, 'sistema', null, 'Chat cerrado por inactividad: la persona no respondió en ' + (CFG.CHAT_INACTIVIDAD_MIN || 5) + ' minutos.');
           n++;
@@ -638,6 +645,15 @@
         if (c.estado === 'activa' && !c.atendida_por) c.atendida_por = perfilActual.id;
         guardarConv(c);
         return c;
+      },
+      async estadoChatEnVivo() {
+        var a = leer(K.aj, null) || { activo: true, actualizado_en: null, por_id: null };
+        var p = a.por_id ? leer(K.u, []).filter(function (u) { return u.id === a.por_id; })[0] : null;
+        return { activo: a.activo !== false, actualizado_en: a.actualizado_en, por: perfilActual && p ? p.nombre : null };
+      },
+      async cambiarChatEnVivo(activo) {
+        requiereSesion(); if (!esCoord()) throw new Error('Solo el coordinador puede activar o desactivar el chat en vivo.');
+        guardar(K.aj, { activo: !!activo, actualizado_en: ahora(), por_id: perfilActual.id });
       },
       anunciarDisponible() {
         var latir = function () { try { localStorage.setItem(K.pres, String(Date.now())); } catch (e) {} };
@@ -753,7 +769,7 @@
       async urlImagen(ruta) { return ruta ? localStorage.getItem(K.img + ruta) : null; },
       async urlEvidencia(a) { return a && a.imagen_path ? localStorage.getItem(K.img + a.imagen_path) : null; },
       suscribir(cb) {
-        var tablas = {}; tablas[K.t] = 'tickets'; tablas[K.cv] = 'conversaciones'; tablas[K.cm] = 'conversacion_mensajes'; tablas[K.c] = 'comunidad'; tablas[K.cr] = 'comunidad_respuestas';
+        var tablas = {}; tablas[K.t] = 'tickets'; tablas[K.cv] = 'conversaciones'; tablas[K.cm] = 'conversacion_mensajes'; tablas[K.c] = 'comunidad'; tablas[K.cr] = 'comunidad_respuestas'; tablas[K.aj] = 'ajustes';
         function f(e) { if (tablas[e.key]) cb({ tabla: tablas[e.key] }); }
         window.addEventListener('storage', f);
         return function () { window.removeEventListener('storage', f); };
@@ -773,7 +789,8 @@
       enviarMensajePublico: err, leerConversacion: err, cerrarConversacionPublica: err, cerrarChatsInactivos: err, vincularTicketConversacion: err, conversaciones: err, mensajes: err,
       enviarMensaje: err, actualizarConversacion: err, anunciarDisponible: function () { return function () {}; }, publicaciones: err, respuestas: err,
       responder: err, eliminarRespuesta: err, actualizarPublicacion: err, eliminarPublicacion: err, verPublicacion: err,
-      seguimientoTicket: err, confirmarTicketPublico: err, urlEvidenciaPublica: function () { return null; }, urlEvidencia: err };
+      seguimientoTicket: err, confirmarTicketPublico: err, urlEvidenciaPublica: function () { return null; }, urlEvidencia: err,
+      estadoChatEnVivo: function () { return Promise.resolve({ activo: true }); }, cambiarChatEnVivo: err };
   }
 
   if (!CON_SUPABASE) window.API = backendDemo();
